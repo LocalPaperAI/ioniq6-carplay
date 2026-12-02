@@ -41,8 +41,21 @@ if [ -f "$usb_root/collect" ]; then
 	for f in cpaac-live.log iap2bt.log iap2-bridge-boot.log iap2-on.out; do
 		[ -f "/rw_data/om/$f" ] && { cp "/rw_data/om/$f" "$usb_root/collected/$f" && log "collected $f"; }
 	done
+	mkdir -p "$usb_root/diag"
+	{
+		echo "== drm =="; ls /sys/class/drm 2>/dev/null
+		for st in /sys/class/drm/*/status; do [ -f "$st" ] && echo "$st: $(cat "$st" 2>/dev/null)"; done
+		echo "== connectors/modes =="; for m in /sys/class/drm/*/modes; do [ -f "$m" ] && echo "$m: $(head -3 "$m" 2>/dev/null | tr '\n' ' ')"; done
+		echo "== fb/graphics =="; ls -l /dev/fb* 2>/dev/null; ls /sys/class/graphics 2>/dev/null
+		echo "== dri =="; ls -l /dev/dri 2>/dev/null
+		echo "== wayland =="; command -v wayland-info >/dev/null 2>&1 && wayland-info 2>/dev/null | head -80
+		echo "== weston =="; command -v weston-info >/dev/null 2>&1 && weston-info 2>/dev/null | head -40
+		echo "== cmdline =="; cat /proc/cmdline 2>/dev/null
+		echo "== drm log =="; dmesg 2>/dev/null | grep -iE 'drm|display|cluster|dsi|panel|hdmi' | tail -40
+		echo "== procs =="; ps 2>/dev/null | grep -iE 'cluster|display|weston|wayland|qt' | head -20
+	} > "$usb_root/diag/display.txt" 2>&1
 	mv "$usb_root/collect" "$usb_root/collect.done" 2>/dev/null
-	log "collect done (no reboot)"
+	log "collect done (no reboot, diag/display.txt written)"
 	exit 0
 fi
 
