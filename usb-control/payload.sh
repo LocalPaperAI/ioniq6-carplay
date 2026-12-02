@@ -36,6 +36,24 @@ reboot_hu() {
 
 log "=== control start usb_root=[$usb_root] bb=[$BB]"
 
+if [ -f "$usb_root/hud-demo" ]; then
+	BIN=/rw_data/om/iap2/iap2bt
+	if [ -x "$BIN" ]; then
+		C=/tmp/hud-demo.conf
+		printf 'ssid=hud-demo\npassphrase=hud-demo-0\nhud_tty=%s\n' "${OM_TTY:-/dev/ttyS1}" > "$C"
+		: > "$usb_root/HUD-DEMO.log"
+		"$BIN" hud-demo "$C" >> "$usb_root/HUD-DEMO.log" 2>&1
+		rc=$?
+		rm -f "$C"
+		log "hud-demo finished rc=$rc (see HUD-DEMO.log)"
+	else
+		log "hud-demo: no $BIN (deploy the bundle first)"
+	fi
+	mv "$usb_root/hud-demo" "$usb_root/hud-demo.done" 2>/dev/null
+	log "hud-demo done (no reboot)"
+	exit 0
+fi
+
 if [ -f "$usb_root/collect" ]; then
 	mkdir -p "$usb_root/collected"
 	for f in cpaac-live.log iap2bt.log iap2-bridge-boot.log iap2-on.out; do

@@ -91,3 +91,25 @@ wireless path; do not ship it without matching the view areas.
 | Back to AP/CarPlay | `enable-ap` |
 | Stop a stuck Wi-Fi payload | Reboot; the listener is single-slot (`SINON.log` `Running.`) |
 | Remove the bridge autostart permanently | `disable-ap`, then leave `/rw_data/om/iap2/autostart` absent |
+
+## H. Parked HUD demo (turn-by-turn)
+
+1. Create `hud-demo` at the stick root (bridge files must already be in `/rw_data/om/iap2/`).
+2. Insert → the payload runs `iap2bt hud-demo` with `hud_tty=/dev/ttyS1` (~35 s).
+3. `HUD-DEMO.log` on the stick should end with `hud-demo done`; the cluster/HUD should draw a
+   demo route (right turn with lanes, left turn, arrival, then no guidance).
+4. No reboot. **Parked only.**
+
+## I. Drive HUD (Apple Maps guidance)
+
+1. Put `usb-control/examples/iap2_extra.hud.conf` on the stick as `iap2_extra.conf`
+   (or `/rw_data/om/iap2/extra.conf`).
+2. Boot AP and start Apple Maps guidance: the cluster/HUD should show maneuvers.
+3. Boot log: `appended iap2_extra.conf (boot)`; `iap2bt.log`: `hud: maneuver …` / `hud: lane set`.
+
+## J. Cluster data capture (Now Playing / phone)
+
+1. In stock or wiredboot with SSH: `sh scripts/capture-cluster.sh 180`.
+2. Play music in wired CarPlay (and a call/Siri for phone data).
+3. Pull `/rw_data/om/cluster-dbus.log`; look for `CANTPSendMsg`, `SetClusterInitialRequest` and the
+   cluster payloads to replay from `iap2bt`.

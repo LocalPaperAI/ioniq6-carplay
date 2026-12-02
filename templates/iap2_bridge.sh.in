@@ -803,6 +803,14 @@ case "$(basename "$0")" in *off*) MODE=off ;; *status*) MODE=status ;; *wired*) 
 LOG=$OM/iap2-bridge-$MODE.log     # one log per mode, so `off` never overwrites the status capture
 case "$MODE" in apkeeper|dltkeeper|boot|bootrun) ;; *) mark RUNNING "mode $MODE - wait for $NAME.DONE before the next step" ;; esac
 
+# extra iap2bt settings for the boot path (persistent or stick), e.g. hud_tty=/dev/ttyS1
+append_extra_boot(){
+  [ -f "$OM/iap2/extra.conf" ] && { tr -d '\r' < "$OM/iap2/extra.conf" >> "$CONF"; L "appended /rw_data/om/iap2/extra.conf (boot)"; }
+  for m in $(usb_mounts); do
+    [ -f "$m/iap2_extra.conf" ] && { tr -d '\r' < "$m/iap2_extra.conf" >> "$CONF"; L "appended iap2_extra.conf (boot)"; }
+  done
+}
+
 case "$MODE" in
 apkeeper)
   ap_keeper; exit 0
@@ -885,6 +893,7 @@ connect_early=30"
     # the phone connects Bluetooth but does not open iAP2 itself (cold start 2026-11-28): one
     # car-side connect 3 s after its Bluetooth is up, and 30 s after our listen as the backstop
     printf '%s\n' "$BOOT_CONNECT" >> "$CONF"
+    append_extra_boot
     start_iap2bt; BR=1; L "iap2bt started from the saved config ($(sed -n 's/^ssid=//p' "$CONF"), channel $(sed -n 's/^channel=//p' "$CONF"))"
   else
     L "no saved config yet (no good \`on\` since the install) - iap2bt starts once the AP is up"
@@ -897,10 +906,10 @@ connect_early=30"
   write_ids   # again, now that wlan0 (the deviceID) exists
   ensure_ll6
   CH=$(ap_chan); CH=${CH:-6}
-  if [ -z "$BR" ]; then write_conf; printf '%s\n' "$BOOT_CONNECT" >> "$CONF"; start_iap2bt
+  if [ -z "$BR" ]; then write_conf; printf '%s\n' "$BOOT_CONNECT" >> "$CONF"; append_extra_boot; start_iap2bt
   elif [ "$AP_SSID" != "$(sed -n 's/^ssid=//p' "$CONF")" ] || [ "$AP_PSK" != "$(sed -n 's/^passphrase=//p' "$CONF")" ]; then
     L "the AP that came up differs from the saved config - restarting iap2bt with it"
-    stop_bridge; sleep 1; write_conf; printf '%s\n' "$BOOT_CONNECT" >> "$CONF"; start_iap2bt
+    stop_bridge; sleep 1; write_conf; printf '%s\n' "$BOOT_CONNECT" >> "$CONF"; append_extra_boot; start_iap2bt
   fi
   dhcp_up
   if boot_check; then L "came up: start at boot OK"; ap_on_air && { sed '/^connect_early=/d; /^connect_after_bt=/d' "$CONF" > "$CONF.save" && mv "$CONF.save" "$CONF"; boot_cache_save; }
