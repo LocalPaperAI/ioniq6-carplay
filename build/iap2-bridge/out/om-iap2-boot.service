@@ -1,0 +1,14 @@
+[Unit]
+Description=owner-menu: wireless CarPlay start at boot
+RequiresMountsFor=/rw_data
+After=smack-setup.service smack.service
+Before=ApplicationLauncher.service vbtd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=20
+ExecStart=/bin/sh /rw_data/om/iap2/iap2_bridge.sh boot
+
+[Install]
+WantedBy=multi-user.target

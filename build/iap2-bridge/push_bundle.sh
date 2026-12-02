@@ -1,0 +1,21 @@
+#!/bin/bash
+# Push the bundle and start the bridge DETACHED: bringing the AP up takes wlan0 over, so the
+# current SSH link drops. Reconnect on the car's own AP afterwards.
+# Files are streamed with `ssh cat >` (the unit has no sftp-server, so scp fails).
+set -eu
+HOST=${HOST:-sinon@192.168.68.150}; PORT=${PORT:-2222}
+B=$(cd "$(dirname "$0")" && pwd)/bundle
+SSH="ssh -p $PORT -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 $HOST"
+SSID=$(grep -o 'IONIQ6-CarPlay' "$B/iap2_bridge.sh" | head -1)
+PSK=$(cat "$(dirname "$0")/AP.txt")
+$SSH 'mkdir -p /rw_data/om/iap2'
+$SSH 'cat > /rw_data/om/iap2/iap2bt' < "$B/iap2bt"
+$SSH 'cat > /rw_data/om/iap2/iap2_bridge.sh' < "$B/iap2_bridge.sh"
+if [ -s "$B/libcpaac.so" ]; then $SSH 'cat > /rw_data/om/iap2/libcpaac.so' < "$B/libcpaac.so"; fi
+$SSH 'cd /rw_data/om/iap2 && chmod 755 iap2_bridge.sh iap2bt libcpaac.so 2>/dev/null; rm -f /rw_data/om/iap2-on.out; setsid nohup sh iap2_bridge.sh on > /rw_data/om/iap2-on.out 2>&1 < /dev/null & echo started-detached'
+echo
+echo "The AP takes wlan0 over: this SSH link will drop. Then, on the Mac:"
+echo "  1. join Wi-Fi '$SSID' (passphrase: $PSK)"
+echo "  2. ssh -p $PORT <user>@10.42.0.1"
+echo "  3. logs: /rw_data/om/iap2-bridge-*.log, /rw_data/om/iap2bt.log, /rw_data/om/iap2-on.out"
+echo "  4. back to stock: sh /rw_data/om/iap2/iap2_bridge.sh off   (or reboot)"

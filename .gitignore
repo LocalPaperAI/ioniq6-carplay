@@ -1,0 +1,9 @@
+# secrets and per-unit binaries (never commit)
+AP.txt
+bundle/
+cpaac-out/
+cpaac-diag/
+out/vbtd-51.patched
+unit/libCarPlayAppFramework.so
+unitlibs/
+*.log
