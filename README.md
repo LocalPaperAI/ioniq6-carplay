@@ -13,6 +13,7 @@ car's speakers; Apple Maps turn-by-turn draws on cluster + HUD. Last car test: 2
 | Occasional audio pops | Output-side sample-time jumps; safe socket-only shim built, ALSA A/B pending in log-only mode |
 | ~1 s delay on car-initiated track changes | Suspect the iAP2 tunnel; A/B pending |
 | No artist/title on cluster/HU | The phone drops Bluetooth (no AVRCP); the OEM path is `iAP2Service`/`/tmp/iAp2Socket` or the cluster CAN/IL channel |
+| CarPlay Ultra via LIVI (climate/radio, main display) | **TODO** — assessment, risks and plan in `docs/TODO-CARPLAY-ULTRA-LIVI.md` |
 
 ## How it works
 
