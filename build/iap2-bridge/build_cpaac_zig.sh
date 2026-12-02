@@ -7,7 +7,7 @@
 # FW_SONAME (default: the path the bridge script expects on the unit).
 set -eu
 D=$(cd "$(dirname "$0")" && pwd)
-SRC=${SRC:-/tmp/mods/ioniq5-mods-share/iap2-bridge/cpaac}
+SRC=${SRC:-$D/../../vendor}
 OPUS=${OPUS:-/tmp/mods/ioniq5-mods-share/iap2-bridge/third_party/opus-1.6.1}
 FW=${FW:?set FW to the unit libCarPlayAppFramework.so}
 LIBS=${LIBS:-/tmp/labengine/lib}

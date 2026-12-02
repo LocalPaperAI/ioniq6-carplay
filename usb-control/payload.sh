@@ -121,6 +121,16 @@ if [ -f "$usb_root/deploy" ] && [ -d "$usb_root/iap2" ]; then
 		mv "$usb_root/wireless" "$usb_root/wireless.done" 2>/dev/null
 		log "wiredboot flag removed (deploy)"
 	fi
+	if [ -f "$usb_root/iap2/om-iap2-boot.service" ]; then
+		mount -o remount,rw / 2>/dev/null || true
+		mkdir -p /etc/systemd/system/multi-user.target.wants
+		cp "$usb_root/iap2/om-iap2-boot.service" /etc/systemd/system/om-iap2-boot.service
+		ln -sf ../om-iap2-boot.service /etc/systemd/system/multi-user.target.wants/om-iap2-boot.service
+		systemctl daemon-reload 2>/dev/null || true
+		: > /rw_data/om/iap2/autostart
+		echo 0 > /rw_data/om/iap2/boot.trial
+		log "boot unit installed + autostart on (trial 0)"
+	fi
 	mv "$usb_root/deploy" "$usb_root/deploy.done" 2>/dev/null
 	log "deploy done - rebooting"
 	reboot_hu

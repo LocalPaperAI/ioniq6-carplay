@@ -19,6 +19,8 @@ done
 [ -n "${EXTRA_CONF:-}" ] && [ -s "$EXTRA_CONF" ] && cp "$EXTRA_CONF" "$V/iap2/extra.conf"
 mkdir -p "$V/scripts"
 cp "$D/capture-cluster.sh" "$V/scripts/capture-cluster.sh" && chmod 755 "$V/scripts/capture-cluster.sh"
+SVC="$D/../build/iap2-bridge/out/om-iap2-boot.service"
+[ -f "$SVC" ] && cp "$SVC" "$V/iap2/om-iap2-boot.service"
 : > "$V/iap2/display.conf"   # empty -> default descriptor (no DPI override)
 for m in "$@"; do : > "$V/$m"; done
 sync

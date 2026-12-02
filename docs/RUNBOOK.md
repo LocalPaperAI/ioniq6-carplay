@@ -3,6 +3,9 @@
 Status: **working** (2026-12-02). Wireless CarPlay starts by itself on every boot of the
 head unit, with media audio from the car's speakers. Everything below was tested on the car.
 
+> Reproducing from a clean checkout (unit inputs, build order, **no-SSH stick activation**, boot
+> unit install) is in `docs/REPRODUCE.md`; this RUNBOOK is the operating recipe.
+
 > TL;DR (IT): l'unità (IONIQ 6, `CE_E.EUR.S5W_L.001.001.260128`, rooted) ha `wlan0` in AP
 > `IONIQ6-CarPlay` (5 GHz ch149). Al boot un servizio systemd esegue `iap2_bridge.sh boot`:
 > bind di `libcpaac` sul framework AirPlay, vbtd patchato, AP, link-local IPv6, `iap2bt`.

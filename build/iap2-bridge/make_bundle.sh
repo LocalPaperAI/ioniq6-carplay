@@ -8,6 +8,8 @@
 set -eu
 D=$(cd "$(dirname "$0")" && pwd)
 SHARE=${SHARE:-/tmp/mods/ioniq5-mods-share/iap2-bridge}
+# the repo carries the modified orchestration template; the share is only needed for iap2bt
+TPL=${TPL:-$D/../../templates/iap2_bridge.sh.in}
 B=$D/bundle
 STOCK=$D/vbtd51-stock
 SSID=${SSID:-IONIQ6-CarPlay}
@@ -40,7 +42,7 @@ EOF
   rm -f "$B/libcpaac.so"
 fi
 # 4. script
-python3 -I "$D/gen_iap2_bridge.py" "$SHARE/car/iap2_bridge.sh.in" "$D/out/vbtd_patch.inc" "$D/out/cpaac.inc" "$B/iap2_bridge.sh" "$SSID" "$PSK"
+python3 -I "$D/gen_iap2_bridge.py" "$TPL" "$D/out/vbtd_patch.inc" "$D/out/cpaac.inc" "$B/iap2_bridge.sh" "$SSID" "$PSK"
 chmod 755 "$B/iap2_bridge.sh" "$B/iap2bt"
 
 # 5. checks
