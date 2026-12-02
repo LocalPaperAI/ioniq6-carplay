@@ -9,3 +9,5 @@ unitlibs/
 *.log
 
 unit-bin/
+
+logs/
