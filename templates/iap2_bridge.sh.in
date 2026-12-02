@@ -545,7 +545,7 @@ audio_bind(){
   write_ids
   # runtime fix candidates: display descriptor override (DPI) and playout margin (pops), taken
   # from the persistent path first, then from the stick (files land in /run, tmpfs)
-  rm -f "$R/cpaac.display" "$R/cpaac.margin"
+  rm -f "$R/cpaac.display" "$R/cpaac.margin" "$R/cpaac.alsa"
   dsrc=""; [ -f "$OM/iap2/display.conf" ] && dsrc="$OM/iap2/display.conf"
   [ -n "$dsrc" ] || for m in $(usb_mounts); do [ -f "$m/iap2_display.conf" ] && { dsrc="$m/iap2_display.conf"; break; }; done
   if [ -n "$dsrc" ]; then cp "$dsrc" "$R/cpaac.display"; chmod 666 "$R/cpaac.display"; chsmack -a '*' "$R/cpaac.display" 2>/dev/null
@@ -554,6 +554,10 @@ audio_bind(){
   [ -n "$msrc" ] || for m in $(usb_mounts); do [ -f "$m/iap2_margin.conf" ] && { msrc="$m/iap2_margin.conf"; break; }; done
   if [ -n "$msrc" ]; then cp "$msrc" "$R/cpaac.margin"; chmod 666 "$R/cpaac.margin"; chsmack -a '*' "$R/cpaac.margin" 2>/dev/null
     L "margin override from $msrc: $(tr '\n' ' ' < "$R/cpaac.margin")"; fi
+  asrc=""; [ -f "$OM/iap2/alsa.conf" ] && asrc="$OM/iap2/alsa.conf"
+  [ -n "$asrc" ] || for m in $(usb_mounts); do [ -f "$m/iap2_alsa.conf" ] && { asrc="$m/iap2_alsa.conf"; break; }; done
+  if [ -n "$asrc" ]; then cp "$asrc" "$R/cpaac.alsa"; chmod 666 "$R/cpaac.alsa"; chsmack -a '*' "$R/cpaac.alsa" 2>/dev/null
+    L "alsa override from $asrc: $(tr '\n' ' ' < "$R/cpaac.alsa")"; fi
   mount --bind "$A/libcpaac.so" "$FW" 2>>"$LOG" || { L "media audio fix: bind FAILED - skipped"; return 1; }
   L "media audio fix: shim bound over $FW, genuine framework copy at $CPAAC_REAL"
 }
@@ -833,6 +837,16 @@ boot)   # start at boot, early part - see "start at boot" above. Must stay quick
   UP=1; LOG=$BOOTLOG; : > "$LOG"
   L "==== start at boot: early part (before AppProjection and vbtd start)  build $VBTD_PATCHED_SHA ===="
   R_ "  own smack label: $(cat /proc/self/attr/current 2>/dev/null) (the unit runs it as _, like Run from USB), work dir $B"
+  # wired baseline: bind the log-only shim before AppProjection starts, no AP (overnight test)
+  if [ -f "$OM/iap2/wiredboot" ]; then
+    L "wired baseline boot: log-only shim, no AP"
+    make_fifo
+    src="$(dirname "$0")/libcpaac.so"; why=$(audio_off_reason)
+    if [ -z "$why" ] && [ "$(sha "$src")" = "$CPAAC_SHA" ]; then
+      audio_bind "$src" && { : > "$R/cpaac.off"; chmod 644 "$R/cpaac.off"; L "wired boot: shim bound over the framework, log-only"; }
+    else L "wired boot: shim not bound ($why)"; fi
+    sync 2>/dev/null; exit 0
+  fi
   [ -f "$OM/iap2/autostart" ] || [ -f "$OM/iap2/once" ] || { L "start at boot is off - nothing to do"; exit 0; }
   n=$(cat "$TRIAL" 2>/dev/null); case "$n" in ''|*[!0-9]*) n=0;; esac
   if [ "$n" -ge 2 ]; then
@@ -883,7 +897,7 @@ connect_early=30"
   write_ids   # again, now that wlan0 (the deviceID) exists
   ensure_ll6
   CH=$(ap_chan); CH=${CH:-6}
-  if [ -z "$BR" ]; then write_conf; start_iap2bt
+  if [ -z "$BR" ]; then write_conf; printf '%s\n' "$BOOT_CONNECT" >> "$CONF"; start_iap2bt
   elif [ "$AP_SSID" != "$(sed -n 's/^ssid=//p' "$CONF")" ] || [ "$AP_PSK" != "$(sed -n 's/^passphrase=//p' "$CONF")" ]; then
     L "the AP that came up differs from the saved config - restarting iap2bt with it"
     stop_bridge; sleep 1; write_conf; printf '%s\n' "$BOOT_CONNECT" >> "$CONF"; start_iap2bt
