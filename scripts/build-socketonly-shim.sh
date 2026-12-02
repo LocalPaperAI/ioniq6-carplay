@@ -24,6 +24,8 @@ awk '
   !skip
 ' "$SRC" > "$WORK/cpaac.c"
 grep -q 'snd_pcm_mmap_writei' "$WORK/cpaac.c" && { echo "ALSA hooks still present" >&2; exit 1; }
+# keep more socket messages for the wired capture (default cap 300)
+sed 's/g_iap2_msgs < 300/g_iap2_msgs < 2000/' "$WORK/cpaac.c" > "$WORK/cpaac.new" && mv "$WORK/cpaac.new" "$WORK/cpaac.c"
 FW="$FW" LIBS="$LIBS" OPUS="$OPUS" SRC="$WORK" OUT="$OUT" bash "$B/build_cpaac_zig.sh"
 sha=$(shasum -a 256 "$OUT/libcpaac.so" | cut -d' ' -f1)
 fsha=$(shasum -a 256 "$FW" | cut -d' ' -f1)

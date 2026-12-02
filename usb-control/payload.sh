@@ -54,11 +54,33 @@ if [ -f "$usb_root/hud-demo" ]; then
 	exit 0
 fi
 
+if [ -f "$usb_root/capture-cluster" ]; then
+	if [ -f "$usb_root/deploy" ]; then
+		log "capture-cluster: deploy pending - starts after the deploy reboot"
+	else
+		if [ -f "$usb_root/scripts/capture-cluster.sh" ]; then
+			cp "$usb_root/scripts/capture-cluster.sh" /tmp/.cluster-cap.sh 2>/dev/null && chmod 755 /tmp/.cluster-cap.sh
+			if command -v setsid >/dev/null 2>&1; then
+				setsid sh /tmp/.cluster-cap.sh "${CLUSTER_CAPTURE_SECS:-300}" "$usb_root" > /tmp/cluster-capture.out 2>&1 < /dev/null &
+			else
+				sh /tmp/.cluster-cap.sh "${CLUSTER_CAPTURE_SECS:-300}" "$usb_root" > /tmp/cluster-capture.out 2>&1 < /dev/null &
+			fi
+			log "capture-cluster started (DBus ${CLUSTER_CAPTURE_SECS:-300}s, no reboot)"
+		else
+			log "capture-cluster: missing scripts/capture-cluster.sh on the stick"
+		fi
+		mv "$usb_root/capture-cluster" "$usb_root/capture-cluster.done" 2>/dev/null
+		exit 0
+	fi
+fi
+
 if [ -f "$usb_root/collect" ]; then
 	mkdir -p "$usb_root/collected"
-	for f in cpaac-live.log iap2bt.log iap2-bridge-boot.log iap2-on.out; do
+	for f in cpaac-live.log iap2bt.log iap2-bridge-boot.log iap2-on.out cluster-dbus.log; do
 		[ -f "/rw_data/om/$f" ] && { cp "/rw_data/om/$f" "$usb_root/collected/$f" && log "collected $f"; }
 	done
+	[ -f /run/iap2bt/cpaac.log ] && { cp /run/iap2bt/cpaac.log "$usb_root/collected/cpaac-run.log"; log "collected cpaac-run.log"; }
+	[ -f /tmp/cluster-capture.out ] && { cp /tmp/cluster-capture.out "$usb_root/collected/cluster-capture.out"; log "collected cluster-capture.out"; }
 	mkdir -p "$usb_root/diag"
 	{
 		echo "== drm =="; ls /sys/class/drm 2>/dev/null
@@ -89,6 +111,16 @@ if [ -f "$usb_root/deploy" ] && [ -d "$usb_root/iap2" ]; then
 	for f in display.conf margin.conf alsa.conf extra.conf; do
 		[ -f "$usb_root/iap2/$f" ] && { cp "$usb_root/iap2/$f" "/rw_data/om/iap2/$f"; log "installed $f"; }
 	done
+	if [ -f "$usb_root/wiredboot" ]; then
+		: > /rw_data/om/iap2/wiredboot
+		mv "$usb_root/wiredboot" "$usb_root/wiredboot.done" 2>/dev/null
+		log "wiredboot flag set (deploy)"
+	fi
+	if [ -f "$usb_root/wireless" ]; then
+		rm -f /rw_data/om/iap2/wiredboot
+		mv "$usb_root/wireless" "$usb_root/wireless.done" 2>/dev/null
+		log "wiredboot flag removed (deploy)"
+	fi
 	mv "$usb_root/deploy" "$usb_root/deploy.done" 2>/dev/null
 	log "deploy done - rebooting"
 	reboot_hu
@@ -127,6 +159,23 @@ if [ -f "$usb_root/enable-ap" ]; then
 	echo 0 > /rw_data/om/iap2/boot.trial
 	mv "$usb_root/enable-ap" "$usb_root/enable-ap.done" 2>/dev/null
 	log "autostart set, trial reset -> rebooting to AP (CarPlay)"
+	reboot_hu
+	exit 0
+fi
+
+if [ -f "$usb_root/wiredboot" ]; then
+	mkdir -p /rw_data/om/iap2
+	: > /rw_data/om/iap2/wiredboot
+	mv "$usb_root/wiredboot" "$usb_root/wiredboot.done" 2>/dev/null
+	log "wiredboot flag set - rebooting to wired/log-only (no AP)"
+	reboot_hu
+	exit 0
+fi
+
+if [ -f "$usb_root/wireless" ]; then
+	rm -f /rw_data/om/iap2/wiredboot
+	mv "$usb_root/wireless" "$usb_root/wireless.done" 2>/dev/null
+	log "wiredboot flag removed - rebooting to AP"
 	reboot_hu
 	exit 0
 fi
