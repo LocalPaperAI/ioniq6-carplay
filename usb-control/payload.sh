@@ -65,7 +65,8 @@ if [ -f "$usb_root/enable-ap" ]; then
 fi
 
 if [ ! -f /rw_data/om/iap2/autostart ] && [ -f "$usb_root/payload.wifi.sh" ]; then
-	log "no marker, autostart off - handing over to payload.wifi.sh (Wi-Fi/SSH bring-up)"
+	log "no marker, autostart off - resetting the wifi boot guard, handing over to payload.wifi.sh"
+	rm -rf /tmp/sinon-wifi-client 2>/dev/null
 	exec /bin/sh "$usb_root/payload.wifi.sh" "$usb_root"
 fi
 log "no marker (disable-ap / enable-ap) - nothing to do"
