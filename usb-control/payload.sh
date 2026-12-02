@@ -86,7 +86,7 @@ if [ -f "$usb_root/deploy" ] && [ -d "$usb_root/iap2" ]; then
 			log "deploy: missing $f"
 		fi
 	done
-	for f in display.conf margin.conf alsa.conf; do
+	for f in display.conf margin.conf alsa.conf extra.conf; do
 		[ -f "$usb_root/iap2/$f" ] && { cp "$usb_root/iap2/$f" "/rw_data/om/iap2/$f"; log "installed $f"; }
 	done
 	mv "$usb_root/deploy" "$usb_root/deploy.done" 2>/dev/null
