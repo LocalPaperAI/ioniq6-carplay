@@ -7,13 +7,14 @@
 #        glibc 2.25 libs (LIBS). Override paths with CPAAC_SRC/OPUS/FW/LIBS/OUT.
 set -eu
 D=$(cd "$(dirname "$0")" && pwd)
-B=$D/../build/iap2-bridge
+B=${BRIDGE_BUILD:-$HOME/dev/ioniq6/build/iap2-bridge}
 SRC=${CPAAC_SRC:-/tmp/mods/ioniq5-mods-share/iap2-bridge/cpaac/cpaac.c}
 OPUS=${OPUS:-/tmp/mods/ioniq5-mods-share/iap2-bridge/third_party/opus-1.6.1}
 FW=${FW:-$B/unit/libCarPlayAppFramework.so}
 LIBS=${LIBS:-/tmp/labengine/lib}
 OUT=${OUT:-/tmp/cpaac-sock}
 WORK=$OUT/src
+[ -s "$B/build_cpaac_zig.sh" ] || { echo "missing $B/build_cpaac_zig.sh" >&2; exit 1; }
 for f in "$SRC" "$FW"; do [ -s "$f" ] || { echo "missing $f" >&2; exit 1; }; done
 [ -d "$OPUS" ] || { echo "missing opus dir $OPUS" >&2; exit 1; }
 mkdir -p "$WORK"
