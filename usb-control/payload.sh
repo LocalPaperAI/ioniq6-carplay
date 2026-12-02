@@ -36,6 +36,16 @@ reboot_hu() {
 
 log "=== control start usb_root=[$usb_root] bb=[$BB]"
 
+if [ -f "$usb_root/collect" ]; then
+	mkdir -p "$usb_root/collected"
+	for f in cpaac-live.log iap2bt.log iap2-bridge-boot.log iap2-on.out; do
+		[ -f "/rw_data/om/$f" ] && { cp "/rw_data/om/$f" "$usb_root/collected/$f" && log "collected $f"; }
+	done
+	mv "$usb_root/collect" "$usb_root/collect.done" 2>/dev/null
+	log "collect done (no reboot)"
+	exit 0
+fi
+
 if [ -f "$usb_root/disable-ap" ]; then
 	rm -f /rw_data/om/iap2/autostart
 	mv "$usb_root/disable-ap" "$usb_root/disable-ap.done" 2>/dev/null
