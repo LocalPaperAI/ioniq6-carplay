@@ -54,4 +54,8 @@ if [ -f "$usb_root/enable-ap" ]; then
 	exit 0
 fi
 
+if [ ! -f /rw_data/om/iap2/autostart ] && [ -f "$usb_root/payload.wifi.sh" ]; then
+	log "no marker, autostart off - handing over to payload.wifi.sh (Wi-Fi/SSH bring-up)"
+	exec /bin/sh "$usb_root/payload.wifi.sh" "$usb_root"
+fi
 log "no marker (disable-ap / enable-ap) - nothing to do"

@@ -48,3 +48,7 @@ cannot cause a boot loop. `CONTROL.log` on the stick records each step (synced).
 - exFAT has no execute bit; the payload copies `sinon-busybox` to `/tmp` and `chmod 755`s it.
 - `enable-ap` also resets `boot.trial` to 0; this is the same counter the boot service uses to
   fall back to stock after two failed boots.
+- **Stock-mode SSH:** when there is no marker **and** `/rw_data/om/iap2/autostart` is absent,
+  the control payload hands over to `payload.wifi.sh` (the original SINON Wi-Fi/SSH bring-up).
+  That is how SSH comes up on the home network in stock mode; with the AP active the handover
+  is skipped (the two would fight over `wlan0`).
