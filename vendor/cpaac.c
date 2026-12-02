@@ -51,6 +51,7 @@
 #include <unistd.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <opus.h>
 
 #define EXPORT __attribute__((visibility("default")))
@@ -1870,6 +1871,99 @@ static void verbose_airplay_logs(void)
 		if (c[0] != -1 && c[0] > cats[i].level) c[0] = cats[i].level;
 		L("log level %s: default %d -> %d, current %d -> %d", cats[i].name + 13, was, c[1], now, c[0]);
 	}
+}
+
+/* ---- diagnostics: iAP2Service socket + ALSA output ----
+ * In wired CarPlay AppProjection talks to iAP2Service over /tmp/iAp2Socket (NowPlaying, device
+ * and display information). In the wireless bridge the phone's iAP2 goes to iap2bt instead, so
+ * that socket is silent: logging its protocol shows what to feed AppProjection to restore the
+ * cluster/HU metadata and the wired display configuration. The ALSA hooks measure the media
+ * output (short writes, -EPIPE, avail/delay): the pops were output-side sample-time jumps.
+ * Logging only, behaviour unchanged. */
+static int g_iap2_fd = -1;
+static unsigned long g_iap2_msgs;
+static void hexlog(const char *tag, const void *p, size_t n)
+{
+	static const char x[] = "0123456789abcdef";
+	char h[2 * 256 + 1];
+	size_t k = n > 256 ? 256 : n;
+	for (size_t i = 0; i < k; i++) {
+		unsigned char b = ((const unsigned char *)p)[i];
+		h[2 * i] = x[b >> 4], h[2 * i + 1] = x[b & 15];
+	}
+	h[2 * k] = 0;
+	L("%s len=%zu%s %s", tag, n, n > k ? " (cut)" : "", h);
+}
+typedef int (*ConnectFn)(int, const struct sockaddr *, socklen_t);
+EXPORT int connect(int fd, const struct sockaddr *addr, socklen_t len)
+{
+	static ConnectFn real;
+	if (!real) real = (ConnectFn)next("connect");
+	if (!real) return -1;
+	if (addr && addr->sa_family == AF_UNIX && len > 2) {
+		const struct sockaddr_un *u = (const struct sockaddr_un *)addr;
+		if (!strcmp(u->sun_path, "/tmp/iAp2Socket")) { g_iap2_fd = fd; L("iap2sock: connect fd=%d", fd); }
+	}
+	return real(fd, addr, len);
+}
+typedef ssize_t (*SendFn)(int, const void *, size_t, int);
+EXPORT ssize_t send(int fd, const void *buf, size_t n, int flags)
+{
+	static SendFn real;
+	if (!real) real = (SendFn)next("send");
+	if (!real) return -1;
+	ssize_t r = real(fd, buf, n, flags);
+	if (fd == g_iap2_fd && buf && n) { if (g_iap2_msgs < 300) hexlog("iap2sock tx", buf, n); g_iap2_msgs++; }
+	return r;
+}
+typedef ssize_t (*RecvFn)(int, void *, size_t, int);
+EXPORT ssize_t recv(int fd, void *buf, size_t n, int flags)
+{
+	static RecvFn real;
+	if (!real) real = (RecvFn)next("recv");
+	if (!real) return -1;
+	ssize_t r = real(fd, buf, n, flags);
+	if (fd == g_iap2_fd && r > 0) { if (g_iap2_msgs < 300) hexlog("iap2sock rx", buf, (size_t)r); g_iap2_msgs++; }
+	return r;
+}
+/* ALSA (libasound, loaded by GStreamer): media output health */
+typedef long alsa_sframes_t;
+typedef unsigned long alsa_uframes_t;
+typedef struct _snd_pcm snd_pcm_t;
+static unsigned long g_wr_calls, g_wr_err, g_wr_short;
+typedef alsa_sframes_t (*WriteiFn)(snd_pcm_t *, const void *, alsa_uframes_t);
+typedef alsa_sframes_t (*AvailFn)(snd_pcm_t *);
+typedef int (*DelayFn)(snd_pcm_t *, alsa_sframes_t *);
+static void alsa_note(alsa_sframes_t r, alsa_uframes_t size, snd_pcm_t *pcm)
+{
+	g_wr_calls++;
+	if (r < 0) { if (++g_wr_err <= 50) L("alsa: writei %lu frames -> %ld (total errors %lu)", size, r, g_wr_err); return; }
+	if ((alsa_uframes_t)r != size) { if (++g_wr_short <= 50) L("alsa: writei short %ld/%lu (total shorts %lu)", r, size, g_wr_short); }
+	if ((g_wr_calls % 1000) == 0) {
+		AvailFn av = (AvailFn)dlsym(RTLD_NEXT, "snd_pcm_avail_update");
+		DelayFn dl = (DelayFn)dlsym(RTLD_NEXT, "snd_pcm_delay");
+		alsa_sframes_t a = av ? av(pcm) : -1, d = -1;
+		if (dl && dl(pcm, &d) != 0) d = -1;
+		L("alsa: calls=%lu avail=%ld delay=%ld errors=%lu shorts=%lu", g_wr_calls, a, d, g_wr_err, g_wr_short);
+	}
+}
+EXPORT alsa_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buf, alsa_uframes_t size)
+{
+	static WriteiFn real;
+	if (!real) real = (WriteiFn)next("snd_pcm_writei");
+	if (!real) return -38; /* -ENOSYS */
+	alsa_sframes_t r = real(pcm, buf, size);
+	alsa_note(r, size, pcm);
+	return r;
+}
+EXPORT alsa_sframes_t snd_pcm_mmap_writei(snd_pcm_t *pcm, const void *buf, alsa_uframes_t size)
+{
+	static WriteiFn real;
+	if (!real) real = (WriteiFn)next("snd_pcm_mmap_writei");
+	if (!real) return snd_pcm_writei(pcm, buf, size);
+	alsa_sframes_t r = real(pcm, buf, size);
+	alsa_note(r, size, pcm);
+	return r;
 }
 
 __attribute__((constructor)) static void hello(void)

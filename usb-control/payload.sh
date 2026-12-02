@@ -46,6 +46,24 @@ if [ -f "$usb_root/collect" ]; then
 	exit 0
 fi
 
+if [ -f "$usb_root/deploy" ] && [ -d "$usb_root/iap2" ]; then
+	mkdir -p /rw_data/om/iap2
+	for f in iap2_bridge.sh iap2bt libcpaac.so; do
+		if [ -f "$usb_root/iap2/$f" ]; then
+			cp "$usb_root/iap2/$f" "/rw_data/om/iap2/$f.new" && chmod 755 "/rw_data/om/iap2/$f.new" && mv -f "/rw_data/om/iap2/$f.new" "/rw_data/om/iap2/$f" && log "deployed $f"
+		else
+			log "deploy: missing $f"
+		fi
+	done
+	for f in display.conf margin.conf; do
+		[ -f "$usb_root/iap2/$f" ] && { cp "$usb_root/iap2/$f" "/rw_data/om/iap2/$f"; log "installed $f"; }
+	done
+	mv "$usb_root/deploy" "$usb_root/deploy.done" 2>/dev/null
+	log "deploy done - rebooting"
+	reboot_hu
+	exit 0
+fi
+
 if [ -f "$usb_root/clear-display" ]; then
 	rm -f /rw_data/om/iap2/display.conf /run/iap2bt/cpaac.display
 	mv "$usb_root/clear-display" "$usb_root/clear-display.done" 2>/dev/null
