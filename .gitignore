@@ -7,3 +7,5 @@ out/vbtd-51.patched
 unit/libCarPlayAppFramework.so
 unitlibs/
 *.log
+
+unit-bin/
