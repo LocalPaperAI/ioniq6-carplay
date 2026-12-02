@@ -46,6 +46,24 @@ if [ -f "$usb_root/collect" ]; then
 	exit 0
 fi
 
+if [ -f "$usb_root/clear-display" ]; then
+	rm -f /rw_data/om/iap2/display.conf /run/iap2bt/cpaac.display
+	mv "$usb_root/clear-display" "$usb_root/clear-display.done" 2>/dev/null
+	log "display override cleared - rebooting"
+	reboot_hu
+	exit 0
+fi
+
+if [ -f "$usb_root/set-display" ] && [ -f "$usb_root/iap2_display.conf" ]; then
+	mkdir -p /rw_data/om/iap2
+	cp "$usb_root/iap2_display.conf" /rw_data/om/iap2/display.conf
+	cp "$usb_root/iap2_display.conf" /run/iap2bt/cpaac.display
+	mv "$usb_root/set-display" "$usb_root/set-display.done" 2>/dev/null
+	log "display override set from stick - rebooting"
+	reboot_hu
+	exit 0
+fi
+
 if [ -f "$usb_root/disable-ap" ]; then
 	rm -f /rw_data/om/iap2/autostart
 	mv "$usb_root/disable-ap" "$usb_root/disable-ap.done" 2>/dev/null
