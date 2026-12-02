@@ -1,0 +1,10 @@
+GNU General Public License v3.0 or later (GPL-3.0-or-later)
+
+This repository contains derived work from the ioniq5-mods iap2-bridge share and from LIVI
+(https://github.com/f-io/LIVI), both distributed under the GNU General Public License v3.0 or later.
+
+The full license text is available at:
+  https://www.gnu.org/licenses/gpl-3.0.txt
+
+Unless a file states otherwise, the contents of this repository are licensed under
+GPL-3.0-or-later. No Apple firmware, vendor binaries or secrets are distributed here.
