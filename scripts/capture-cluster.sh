@@ -13,6 +13,7 @@ OUT=$OM/cluster-dbus.log
 		"interface='com.lge.car.micom.can'" \
 		"interface='com.lge.car.micom.ihu'" \
 		"interface='com.lge.car.micom.cem'" \
+		"interface='com.lge.car.micom.audio'" \
 		"interface='com.lge.hkmc.avn.appprojection'" 2>&1 &
 	timeout "$T" dbus-monitor --session \
 		"interface='com.lge.hkmc.avn.appprojection'" 2>&1 &
