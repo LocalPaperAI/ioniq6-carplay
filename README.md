@@ -15,6 +15,7 @@ car's speakers; Apple Maps turn-by-turn draws on cluster + HUD. Last car test: 2
 | No artist/title on cluster/HU | The phone drops Bluetooth (no AVRCP); the OEM path is `iAP2Service`/`/tmp/iAp2Socket` or the cluster CAN/IL channel |
 | CarPlay Ultra via LIVI (climate/radio, main display) | **TODO** — assessment, risks and plan in `docs/TODO-CARPLAY-ULTRA-LIVI.md` |
 | Vehicle CAN/DBus mapping toolkit (climate, radio, vehicle data) | **TODO** — plan in `docs/TODO-VEHICLE-MAPPING.md` |
+| Next stick session: wired capture for Now Playing/phone + DPI | **TODO** — procedure in `docs/SESSION-2026-12-03-STICK.md` |
 
 ## How it works
 
