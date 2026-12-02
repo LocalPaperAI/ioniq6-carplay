@@ -61,11 +61,11 @@ if [ -f "$usb_root/capture-cluster" ]; then
 		if [ -f "$usb_root/scripts/capture-cluster.sh" ]; then
 			cp "$usb_root/scripts/capture-cluster.sh" /tmp/.cluster-cap.sh 2>/dev/null && chmod 755 /tmp/.cluster-cap.sh
 			if command -v setsid >/dev/null 2>&1; then
-				setsid sh /tmp/.cluster-cap.sh "${CLUSTER_CAPTURE_SECS:-300}" "$usb_root" > /tmp/cluster-capture.out 2>&1 < /dev/null &
+				setsid sh /tmp/.cluster-cap.sh "${CLUSTER_CAPTURE_SECS:-600}" "$usb_root" > /tmp/cluster-capture.out 2>&1 < /dev/null &
 			else
-				sh /tmp/.cluster-cap.sh "${CLUSTER_CAPTURE_SECS:-300}" "$usb_root" > /tmp/cluster-capture.out 2>&1 < /dev/null &
+				sh /tmp/.cluster-cap.sh "${CLUSTER_CAPTURE_SECS:-600}" "$usb_root" > /tmp/cluster-capture.out 2>&1 < /dev/null &
 			fi
-			log "capture-cluster started (DBus ${CLUSTER_CAPTURE_SECS:-300}s, no reboot)"
+			log "capture-cluster started (DBus ${CLUSTER_CAPTURE_SECS:-600}s, no reboot)"
 		else
 			log "capture-cluster: missing scripts/capture-cluster.sh on the stick"
 		fi
