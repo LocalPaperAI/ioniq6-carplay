@@ -1966,6 +1966,51 @@ EXPORT alsa_sframes_t snd_pcm_mmap_writei(snd_pcm_t *pcm, const void *buf, alsa_
 	return r;
 }
 
+/* ALSA parameter hooks: log (and optionally override) the period/buffer/resampling DeviceALSA asks
+ * for. The pops are output-side; a larger buffer or a different resampling mode is the A/B
+ * candidate. Config: /run/iap2bt/cpaac.alsa with period_us=, buffer_us=, resample= (0/1). */
+typedef int (*HwTimeFn)(snd_pcm_t *, void *, unsigned int *, int *);
+static int alsa_cfg(const char *key, long *out) { return conf_get(CPAAC_RUNDIR "/cpaac.alsa", key, out); }
+EXPORT int snd_pcm_hw_params_set_period_time_near(snd_pcm_t *pcm, void *params, unsigned int *val, int *dir)
+{
+	static HwTimeFn real;
+	if (!real) real = (HwTimeFn)next("snd_pcm_hw_params_set_period_time_near");
+	if (!real) return -38;
+	unsigned int want = val ? *val : 0;
+	long ov;
+	if (alsa_cfg("period_us", &ov) && ov > 0 && val) *val = (unsigned int)ov;
+	int r = real(pcm, params, val, dir);
+	L("alsa: period_time_near %u -> %u us (dir %d, r %d)%s", want, val ? *val : 0, dir ? *dir : 0, r,
+	  (val && *val != want) ? " [override]" : "");
+	return r;
+}
+EXPORT int snd_pcm_hw_params_set_buffer_time_near(snd_pcm_t *pcm, void *params, unsigned int *val, int *dir)
+{
+	static HwTimeFn real;
+	if (!real) real = (HwTimeFn)next("snd_pcm_hw_params_set_buffer_time_near");
+	if (!real) return -38;
+	unsigned int want = val ? *val : 0;
+	long ov;
+	if (alsa_cfg("buffer_us", &ov) && ov > 0 && val) *val = (unsigned int)ov;
+	int r = real(pcm, params, val, dir);
+	L("alsa: buffer_time_near %u -> %u us (dir %d, r %d)%s", want, val ? *val : 0, dir ? *dir : 0, r,
+	  (val && *val != want) ? " [override]" : "");
+	return r;
+}
+typedef int (*ResampleFn)(snd_pcm_t *, void *, unsigned int);
+EXPORT int snd_pcm_hw_params_set_rate_resample(snd_pcm_t *pcm, void *params, unsigned int val)
+{
+	static ResampleFn real;
+	if (!real) real = (ResampleFn)next("snd_pcm_hw_params_set_rate_resample");
+	if (!real) return -38;
+	long ov;
+	unsigned int want = val;
+	if (alsa_cfg("resample", &ov)) val = (unsigned int)ov;
+	int r = real(pcm, params, val);
+	L("alsa: set_rate_resample %u -> %u (r %d)%s", want, val, r, val != want ? " [override]" : "");
+	return r;
+}
+
 __attribute__((constructor)) static void hello(void)
 {
 	char exe[256] = "";
