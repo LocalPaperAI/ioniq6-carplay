@@ -16,6 +16,7 @@ for f in iap2_bridge.sh iap2bt libcpaac.so; do
 	[ -f "$B/$f" ] || { echo "missing bundle file $B/$f - build first"; exit 1; }
 	cp "$B/$f" "$V/iap2/$f"
 done
+[ -n "${EXTRA_CONF:-}" ] && [ -s "$EXTRA_CONF" ] && cp "$EXTRA_CONF" "$V/iap2/extra.conf"
 : > "$V/iap2/display.conf"   # empty -> default descriptor (no DPI override)
 for m in "$@"; do : > "$V/$m"; done
 sync
