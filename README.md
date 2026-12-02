@@ -39,6 +39,7 @@ build/iap2-bridge/out/              om-iap2-boot.service
 templates/iap2_bridge.sh.in         modified share template (ensure_ll6, boot one-shot, log copy)
 vendor/cpaac.c                      modified shim (screen descriptor hook/override, playout margin)
 scripts/install-boot-unit.sh        install the boot unit + autostart + reset trial over SSH
+usb-control/                        offline AP<->stock toggle via the SINON USB listener
 CHANGES.md                          our changes vs the upstream ioniq5-mods share
 ```
 
@@ -59,6 +60,10 @@ bash build/iap2-bridge/push_bundle.sh
 # or install the permanent boot unit
 scripts/install-boot-unit.sh sinon@192.168.68.150 2222
 ```
+
+To get SSH at home **without joining the AP**, use the USB control payload
+(`usb-control/README.md`): a `disable-ap` marker on the stick removes autostart and reboots the
+unit to stock (home Wi-Fi + SSH); `enable-ap` restores AP/CarPlay.
 
 The diagnostic shim logs `screenDisplay:` and `playout (102, …)` lines; `dlt_keeper` copies
 `/run/iap2bt/cpaac.log` to `/rw_data/om/cpaac-live.log` every 15 s so it survives a reboot.

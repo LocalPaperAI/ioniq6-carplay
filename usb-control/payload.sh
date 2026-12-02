@@ -1,0 +1,57 @@
+#!/bin/sh
+# SINON-listener payload: switch the wireless-CarPlay bridge between AP mode and stock mode,
+# offline (no network touched). Put this at the USB stick root as payload.sh, next to the
+# static sinon-busybox and with one empty marker file at the root:
+#
+#   disable-ap   remove /rw_data/om/iap2/autostart, then reboot -> stock boot, joins the home
+#                Wi-Fi, SSH as usual (no need to join the car's AP)
+#   enable-ap    create the autostart flag and reset the trial counter, then reboot -> AP/CarPlay
+#
+# The marker is renamed to <marker>.done before rebooting, so a stick left in the car cannot
+# cause a boot loop. Log: CONTROL.log on the stick (synced on every line).
+
+usb_root=$1
+if [ -z "$usb_root" ] || [ ! -d "$usb_root" ]; then
+	case "$0" in */*) usb_root=${0%/*} ;; *) usb_root=. ;; esac
+fi
+if [ ! -f "$usb_root/payload.sh" ]; then
+	for d in /media/usb/*/* /media/usb/* /mnt/*; do
+		[ -f "$d/payload.sh" ] && { usb_root=$d; break; }
+	done
+fi
+
+# exFAT has no exec bit; use the stick's static busybox (the vendor one lacks sync/date/...)
+BB="$usb_root/sinon-busybox"
+if [ -f "$BB" ]; then
+	cp "$BB" /tmp/.ctlbb 2>/dev/null && chmod 755 /tmp/.ctlbb && BB=/tmp/.ctlbb
+else
+	BB=/bin/busybox
+fi
+
+log() { echo "$(date 2>/dev/null) $*" >> "$usb_root/CONTROL.log"; "$BB" sync 2>/dev/null || sync; }
+reboot_hu() {
+	"$BB" sync 2>/dev/null || sync
+	/sbin/reboot 2>/dev/null || systemctl reboot 2>/dev/null || reboot
+}
+
+log "=== control start usb_root=[$usb_root] bb=[$BB]"
+
+if [ -f "$usb_root/disable-ap" ]; then
+	rm -f /rw_data/om/iap2/autostart
+	mv "$usb_root/disable-ap" "$usb_root/disable-ap.done" 2>/dev/null
+	log "autostart removed -> rebooting to stock (home Wi-Fi + SSH)"
+	reboot_hu
+	exit 0
+fi
+
+if [ -f "$usb_root/enable-ap" ]; then
+	mkdir -p /rw_data/om/iap2
+	: > /rw_data/om/iap2/autostart
+	echo 0 > /rw_data/om/iap2/boot.trial
+	mv "$usb_root/enable-ap" "$usb_root/enable-ap.done" 2>/dev/null
+	log "autostart set, trial reset -> rebooting to AP (CarPlay)"
+	reboot_hu
+	exit 0
+fi
+
+log "no marker (disable-ap / enable-ap) - nothing to do"
