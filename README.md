@@ -44,6 +44,7 @@ adds the AAC-LC 102 stream and decodes it with the car's GStreamer).
 | `docs/RUNBOOK.md` | Operating recipe: build → deploy → verify → troubleshoot |
 | `docs/TESTING.md` | Car-session checklist (AP toggle, deploy, captures, A/B, recovery) |
 | `docs/FINDINGS-2026-12-02.md` | Measurements: display descriptors, HUD/playout, audio output path |
+| `docs/FINDINGS-2026-12-03.md` | Wired iAP2Service capture: frames, NowPlaying/artwork, display 292x110, session-bus issue |
 | `build/iap2-bridge/` | Generator, bundle/push scripts, `build_iap2bt.sh`, `build_cpaac_zig.sh`, `cave.s`/vbtd patch, `collect_from_unit.sh`, boot unit |
 | `templates/iap2_bridge.sh.in` | Modified upstream orchestration script |
 | `vendor/cpaac.c` | Modified shim (audio fix + diagnostics) |
