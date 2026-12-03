@@ -94,6 +94,13 @@ if [ -f "$usb_root/collect" ]; then
 		echo "== drm log =="; dmesg 2>/dev/null | grep -iE 'drm|display|cluster|dsi|panel|hdmi' | tail -40
 		echo "== procs =="; ps 2>/dev/null | grep -iE 'cluster|display|weston|wayland|qt' | head -20
 	} > "$usb_root/diag/display.txt" 2>&1
+	{
+		echo "== loadavg =="; cat /proc/loadavg 2>/dev/null
+		echo "== top =="; top -bn1 2>/dev/null | head -30
+		echo "== ps =="; ps 2>/dev/null | head -40
+		echo "== free =="; free 2>/dev/null
+		echo "== thermal/errors =="; dmesg 2>/dev/null | grep -iE 'thermal|throttl|watchdog|soft lockup|hung|oom|killed' | tail -40
+	} > "$usb_root/diag/system.txt" 2>&1
 	mv "$usb_root/collect" "$usb_root/collect.done" 2>/dev/null
 	log "collect done (no reboot, diag/display.txt written)"
 	exit 0
