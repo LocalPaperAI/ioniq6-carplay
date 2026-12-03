@@ -81,7 +81,7 @@ The full from-zero recipe is in **`docs/REPRODUCE.md`**; short version:
 
 ```sh
 cd build/iap2-bridge
-HOST=sinon@<unit> PORT=2222 ./collect_from_unit.sh   # unit framework/libs/stock vbtd
+HOST=uname@<unit> PORT=2222 ./collect_from_unit.sh   # unit framework/libs/stock vbtd
 SHARE=/path/to/iap2-bridge-share ./build_iap2bt.sh   # or the share's prebuilt iap2bt
 OPUS=/path/to/share/third_party/opus-1.6.1 ../../scripts/build-socketonly-shim.sh
 CPINC=/tmp/cpaac-sock/cpaac.inc SHARE=/path/to/share ./make_bundle.sh
