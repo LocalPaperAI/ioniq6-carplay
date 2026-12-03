@@ -919,8 +919,14 @@ connect_early=30"
   setsid sh "$B/iap2_bridge.sh" dltkeeper < /dev/null > /dev/null 2>&1 &
   echo $! > "$R/dltkeeper.pid"; L "DLT live collector started (pid $!)"
   rm -f "$OM/iap2-udp.pcap"
-  setsid "$B/iap2bt" sniff wlan0 "$OM/iap2-udp.pcap" 900 > "$R/sniff.out" 2>&1 < /dev/null &
-  echo $! > "$R/sniff.pid"; L "UDP capture on wlan0 started (pid $!, 15 min)"
+  SNIFF=1
+  [ -f "$OM/iap2/nosniff" ] && SNIFF=0
+  for m in $(usb_mounts); do [ -f "$m/iap2_nosniff" ] && SNIFF=0; done
+  if [ "$SNIFF" = 0 ]; then L "UDP capture: off (nosniff)"
+  else
+    setsid "$B/iap2bt" sniff wlan0 "$OM/iap2-udp.pcap" 900 > "$R/sniff.out" 2>&1 < /dev/null &
+    echo $! > "$R/sniff.pid"; L "UDP capture on wlan0 started (pid $!, 15 min)"
+  fi
   rm -f "$R/bootrun.pid"
   L "bootrun done - iap2bt milestones so far: $(grep -v tap_event "$R/state" 2>/dev/null | tr '\n' ' ')"
   sync 2>/dev/null; exit 0
@@ -974,7 +980,7 @@ on)
   # UDP capture on wlan0 (no tcpdump here): timing / keep-alive traffic between car and phone, for
   # "Time negotiate receive error" (run 25). 15 min, 30 MB cap, headers + 100 B. Stick iap2_nosniff = off.
   rm -f "$OM/iap2-udp.pcap"
-  SNIFF=1; for m in $(usb_mounts); do [ -f "$m/iap2_nosniff" ] && SNIFF=0; done
+  SNIFF=1; [ -f "$OM/iap2/nosniff" ] && SNIFF=0; for m in $(usb_mounts); do [ -f "$m/iap2_nosniff" ] && SNIFF=0; done
   if [ "$SNIFF" = 0 ]; then L "UDP capture: off (iap2_nosniff)"
   else
     setsid "$B/iap2bt" sniff wlan0 "$OM/iap2-udp.pcap" 900 > "$R/sniff.out" 2>&1 < /dev/null &
