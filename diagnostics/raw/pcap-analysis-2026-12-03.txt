@@ -1,0 +1,14 @@
+pcap: linktype Ethernet, size 2385213 bytes
+('udp', 51830, 6000, 'fe80:0:0:0:1c15:163e:7679:e8be', 'fe80:0:0:0:292:a5ff:fe5d:5b5e') n=12528 dur=267.3s
+  RTP pt=96 n=12528 dur=267.3s gaps=0 lost~0 mean=21.3ms max=473.2ms
+('udp', 55871, 6000, 'fe80:0:0:0:1c15:163e:7679:e8be', 'fe80:0:0:0:292:a5ff:fe5d:5b5e') n=846 dur=18.1s
+  RTP pt=96 n=846 dur=18.1s gaps=0 lost~0 mean=21.4ms max=437.4ms
+('udp', 6020, 53743, 'fe80:0:0:0:292:a5ff:fe5d:5b5e', 'fe80:0:0:0:1c15:163e:7679:e8be') n=124 dur=314.2s
+  RTP pt=82 n=124 dur=314.2s gaps=0 lost~0 mean=2554.8ms max=27333.0ms
+('udp', 53743, 6020, 'fe80:0:0:0:1c15:163e:7679:e8be', 'fe80:0:0:0:292:a5ff:fe5d:5b5e') n=124 dur=314.2s
+  RTP pt=83 n=124 dur=314.2s gaps=0 lost~0 mean=2554.8ms max=27332.4ms
+('udp', 5353, 5353, 'fe80:0:0:0:1c15:163e:7679:e8be', 'ff02:0:0:0:0:0:0:fb') n=19 dur=227.6s
+('udp', 57344, 5020, 'fe80:0:0:0:1c15:163e:7679:e8be', 'fe80:0:0:0:292:a5ff:fe5d:5b5e') n=4 dur=41.6s
+
+Note: audio = IPv6 RTP PT96 (port 51830->6000): no sequence loss, mean 21.3 ms, max gap 473 ms.
+Event channel PT82/83: 27.3 s gap. => jitter/stall, not packet loss.
