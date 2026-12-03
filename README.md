@@ -121,7 +121,7 @@ USB: iap2_display.conf / iap2_alsa.conf / iap2_margin.conf
 |---|---|
 | Car | Hyundai IONIQ 6, EU (same Gen5W firmware as the IONIQ 5; not ccNC) |
 | Firmware | `CE_E.EUR.S5W_L.001.001.260128` (update method differs from the IONIQ 5; stack does not) |
-| Unit | rooted (SINON), dropbear SSH :2222, `/rw_data` writable |
+| Unit | rooted , dropbear SSH :2222, `/rw_data` writable |
 | SoC / Wi-Fi / BT | Intel Atom A3930, BCM4359 (dhd), kernel 4.1 |
 
 ## Credits & license
