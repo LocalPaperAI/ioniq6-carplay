@@ -5,9 +5,9 @@ autostart, using only this repository plus the external inputs listed below. The
 (bundle + systemd boot unit + autostart) is done with a **USB stick, no SSH**.
 
 Status: the reference car (IONIQ 6, `CE_E.EUR.S5W_L.001.001.260128`) runs the known-good bundle
-`164981b9` + patched vbtd + iap2bt `5fb8e4ea`; wireless CarPlay starts at boot and turn-by-turn
-Apple Maps draws on cluster+HUD (`hud_tty`). Open items: display scale vs wired, now-playing/phone
-metadata, occasional pops — see `README.md` / `docs/FINDINGS-2026-12-02.md`.
+`164981b9` + patched vbtd + iap2bt `5fb8e4ea`; wireless CarPlay starts at boot, turn-by-turn
+Apple Maps draws on cluster+HUD (`hud_tty`), and the display scale matches wired. Open items:
+now-playing/phone metadata, occasional pops — see `README.md` / `docs/FINDINGS-2026-12-02.md`.
 
 ## Requirements
 

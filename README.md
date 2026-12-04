@@ -5,17 +5,27 @@ Same Gen5W firmware family as the IONIQ 5 (not ccNC; only the update method diff
 rooted and there is **no external CarPlay dongle**: the car's own receiver does the AirPlay.
 
 **Status: WORKING** — wireless CarPlay starts by itself at every boot, with media audio from the
-car's speakers; Apple Maps turn-by-turn draws on cluster + HUD. Last car test: 2026-12-02.
+car's speakers; Apple Maps turn-by-turn draws on cluster + HUD; the display scale matches wired.
+Status as of 2026-12-04.
 
-| Open item | State |
+| Component | State |
 |---|---|
-| Display scale (DPI) differs from wired CarPlay | Cause identified; a physical-size-only override breaks the viewport. Needs the OEM DisplayInfo (iAP2) or matching view areas |
-| Occasional audio pops | Output-side sample-time jumps; safe socket-only shim built, ALSA A/B pending in log-only mode |
-| ~1 s delay on car-initiated track changes | Suspect the iAP2 tunnel; A/B pending |
-| No artist/title on cluster/HU | The phone drops Bluetooth (no AVRCP); the OEM path is `iAP2Service`/`/tmp/iAp2Socket` or the cluster CAN/IL channel |
-| CarPlay Ultra via LIVI (climate/radio, main display) | **TODO** — assessment, risks and plan in `docs/TODO-CARPLAY-ULTRA-LIVI.md` |
-| Vehicle CAN/DBus mapping toolkit (climate, radio, vehicle data) | **TODO** — plan in `docs/TODO-VEHICLE-MAPPING.md` |
-| Next stick session: wired capture for Now Playing/phone + DPI | **TODO** — procedure in `docs/SESSION-2026-12-03-STICK.md` |
+| Wireless CarPlay at boot (no dongle, no Mac) | Working |
+| Phone pairing + AP bootstrap (BT iAP2, `IONIQ6-CarPlay`) | Working |
+| Media audio (AAC-LC 102 via `libcpaac`) | Working |
+| Cluster/HUD turn-by-turn (Apple Maps) | Working |
+| Display scale / DPI (matches wired) | Fixed |
+| USB-only install/uninstall (`install.sh`, preflight gate) | Working |
+| Siri / phone calls (Opus 16/24 kHz, echo cancelling) | Partial — implemented, not fully re-verified |
+| Ringtone / alerts in PCM (`iap2_alertpcm`) | Partial — flag ready |
+| Intermittent audio pops | Open — output sample-time jumps; Wi-Fi channel/CIM lead |
+| ~1 s delay on car-initiated track changes | Open — iAP2 tunnel hypothesis |
+| Cluster/HU now-playing (artist/title) | Open — no AVRCP; OEM `iAP2Service`/CAN path |
+| CarPlay video on the cluster | Not possible — single AirPlay display by OEM design |
+| CarPlay Ultra via LIVI | TODO — `docs/TODO-CARPLAY-ULTRA-LIVI.md` |
+| Vehicle CAN/DBus mapping | TODO — `docs/TODO-VEHICLE-MAPPING.md` |
+| EV routing (Apple Maps charging stops) | TODO — `docs/TODO-EV-ROUTING.md` |
+| Next car session | TODO — `sniff-on` + `collect` (channel-switch/stutter); wired Now Playing/phone capture in `docs/SESSION-2026-12-03-STICK.md` |
 
 ## Install (USB-only)
 
@@ -66,21 +76,6 @@ adds the AAC-LC 102 stream and decodes it with the car's GStreamer).
 3. `docs/RUNBOOK.md` — day-to-day operating recipe and troubleshooting.
 4. `docs/TESTING.md` — what to do in the car.
 5. `docs/FINDINGS-2026-12-02.md` — the evidence behind the open items.
-
-## Current capabilities
-
-| Capability | Status |
-|---|---|
-| Wireless CarPlay + media audio | Working |
-| Start at boot (no Mac needed) | Working |
-| Activation via USB stick (no SSH) | Working — `deploy` installs the boot unit + autostart |
-| Media audio AAC-LC 102 | Working via `libcpaac` |
-| Cluster/HUD turn-by-turn (Apple Maps) | Working via `hud_tty=/dev/ttyS1` |
-| Siri / phone calls | Implemented (Opus 16/24 kHz, echo cancelling); not fully re-verified |
-| Ringtone / alerts in PCM | Flag ready (`iap2_alertpcm`) |
-| Cluster/HU now-playing | Not working in wireless (path identified) |
-| CarPlay video on the cluster | Not supported by the OEM design (one AirPlay display; cluster is a data channel) |
-| Display scale identical to wired | Open (see findings) |
 
 ## Quick start (reproducible)
 

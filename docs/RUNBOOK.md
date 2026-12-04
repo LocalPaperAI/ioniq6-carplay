@@ -13,8 +13,8 @@ head unit, with media audio from the car's speakers. Everything below was tested
 > Audio solo con il bind **prima** che parta `AppProjection` (non basta riavviarlo).
 > Accesso: il Mac si collega all'AP e usa SSH sull'IP di `wlan0` (nei nostri run
 > `192.168.68.150:2222`, lease `192.168.68.100-199`; upstream documenta `10.42.0.1`).
-> Limiti noti: DPI diverso dal cablato, audio che a volte gracchia, ~1 s di ritardo sui
-> comandi, niente artista/brano su cluster/HU. Dettagli e ipotesi in fondo.
+> Limiti noti: audio che a volte gracchia, ~1 s di ritardo sui comandi, niente artista/brano
+> su cluster/HU. Dettagli e ipotesi in fondo.
 
 ## 1. Scope and environment
 
@@ -342,9 +342,11 @@ takes the credentials the car sends in `0x5703`), CarPlay prompt accepted.
 - The boot service stops trying after 2 boots that do not come up, and that path is what
   gives back the home Wi-Fi on its own.
 
-## 8. Known limitations (open)
+## 8. Known limitations and fixes
 
-1. **DPI/scale differs from wired CarPlay.** Wired, the phone gets the car's display
+1. **DPI/scale — fixed.** The wireless AirPlay descriptor now matches the wired iAP2
+   DisplayInfo, so the UI scale and the viewport line up. The history below explains how.
+   Wired, the phone gets the car's display
    configuration from the OEM iAP2/DisplayInfo path; wireless, the display is negotiated
    with `AppProjection` over AirPlay, and the receiver version the phone sees is LIVI's
    `950.7.1`, not the car's `320.17.6`. First A/B: a USB stick with an empty file
