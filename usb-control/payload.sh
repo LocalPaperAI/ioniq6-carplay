@@ -6,6 +6,13 @@
 #   disable-ap   remove /rw_data/om/iap2/autostart, then reboot -> stock boot, joins the home
 #                Wi-Fi, SSH as usual (no need to join the car's AP)
 #   enable-ap    create the autostart flag and reset the trial counter, then reboot -> AP/CarPlay
+#   sniff-on     remove /rw_data/om/iap2/nosniff, then reboot -> 15-min UDP capture at boot
+#   sniff-off    create /rw_data/om/iap2/nosniff, then reboot -> no UDP capture
+#   uninstall    remove the boot unit, autostart and bundle, then reboot -> stock
+#
+# The deploy branch runs scripts/preflight.sh first (supported unit + Broadcom Wi-Fi radio +
+# the stock vbtd/framework hashes); a refused deploy changes nothing and leaves INSTALL.log
+# on the stick.
 #
 # The marker is renamed to <marker>.done before rebooting, so a stick left in the car cannot
 # cause a boot loop. Log: CONTROL.log on the stick (synced on every line).
@@ -76,7 +83,7 @@ fi
 
 if [ -f "$usb_root/collect" ]; then
 	mkdir -p "$usb_root/collected"
-	for f in cpaac-live.log iap2bt.log iap2-bridge-boot.log iap2-on.out cluster-dbus.log iap2-udp.pcap; do
+	for f in cpaac-live.log iap2bt.log iap2-bridge-boot.log iap2-on.out cluster-dbus.log iap2-udp.pcap iap2-ap.log; do
 		[ -f "/rw_data/om/$f" ] && { cp "/rw_data/om/$f" "$usb_root/collected/$f" && log "collected $f"; }
 	done
 	[ -f /run/iap2bt/cpaac.log ] && { cp /run/iap2bt/cpaac.log "$usb_root/collected/cpaac-run.log"; log "collected cpaac-run.log"; }
@@ -100,13 +107,38 @@ if [ -f "$usb_root/collect" ]; then
 		echo "== ps =="; ps 2>/dev/null | head -40
 		echo "== free =="; free 2>/dev/null
 		echo "== thermal/errors =="; dmesg 2>/dev/null | grep -iE 'thermal|throttl|watchdog|soft lockup|hung|oom|killed' | tail -40
+		echo "== wifi wl =="; command -v wl >/dev/null 2>&1 && { wl -i wlan0 status 2>&1; wl -i wlan0 rate 2>&1; wl -i wlan0 counters 2>&1; wl -i wlan0 assoclist 2>&1; }
+		echo "== wifi iw =="; command -v iw >/dev/null 2>&1 && { iw dev wlan0 info 2>&1; iw dev wlan0 link 2>&1; iw dev wlan0 station dump 2>&1; }
+		echo "== wifi chanspec =="; command -v wl >/dev/null 2>&1 && { wl -i wlan0 chanspec 2>&1; wl -i wlan0 chanim_mode 2>&1; wl -i wlan0 chanim_stats 2>&1; }
+		echo "== wifi ch_switch =="; dmesg 2>/dev/null | grep -iE 'ch_switch|WLC_E_|deauth|disassoc|AP/GO' | tail -30
+		echo "== hostapd chanspec =="; grep -aE 'chanspec|obss|glitch|badplcp|knoise' /rw_data/om/iap2-ap.log 2>/dev/null | tail -20
 	} > "$usb_root/diag/system.txt" 2>&1
 	mv "$usb_root/collect" "$usb_root/collect.done" 2>/dev/null
 	log "collect done (no reboot, diag/display.txt written)"
 	exit 0
 fi
 
+if [ -f "$usb_root/uninstall" ]; then
+	mount -o remount,rw / 2>/dev/null || true
+	rm -f /etc/systemd/system/multi-user.target.wants/om-iap2-boot.service
+	rm -f /etc/systemd/system/om-iap2-boot.service
+	systemctl daemon-reload 2>/dev/null || true
+	rm -rf /rw_data/om/iap2 /rw_data/om/b
+	mv "$usb_root/uninstall" "$usb_root/uninstall.done" 2>/dev/null
+	log "uninstall: boot unit + autostart + bundle removed - rebooting to stock"
+	reboot_hu
+	exit 0
+fi
+
 if [ -f "$usb_root/deploy" ] && [ -d "$usb_root/iap2" ]; then
+	if [ -f "$usb_root/scripts/preflight.sh" ]; then
+		sh "$usb_root/scripts/preflight.sh" > "$usb_root/INSTALL.log" 2>&1
+		if [ $? -ne 0 ]; then
+			log "deploy: preflight FAILED - unit untouched (see INSTALL.log)"
+			exit 1
+		fi
+		log "deploy: preflight OK (INSTALL.log)"
+	fi
 	mkdir -p /rw_data/om/iap2
 	for f in iap2_bridge.sh iap2bt libcpaac.so; do
 		if [ -f "$usb_root/iap2/$f" ]; then
@@ -140,6 +172,22 @@ if [ -f "$usb_root/deploy" ] && [ -d "$usb_root/iap2" ]; then
 	fi
 	mv "$usb_root/deploy" "$usb_root/deploy.done" 2>/dev/null
 	log "deploy done - rebooting"
+	reboot_hu
+	exit 0
+fi
+
+if [ -f "$usb_root/sniff-on" ]; then
+	rm -f /rw_data/om/iap2/nosniff
+	mv "$usb_root/sniff-on" "$usb_root/sniff-on.done" 2>/dev/null
+	log "sniff-on: nosniff removed - rebooting (15-min UDP capture at boot)"
+	reboot_hu
+	exit 0
+fi
+
+if [ -f "$usb_root/sniff-off" ]; then
+	: > /rw_data/om/iap2/nosniff
+	mv "$usb_root/sniff-off" "$usb_root/sniff-off.done" 2>/dev/null
+	log "sniff-off: nosniff created - rebooting (no UDP capture)"
 	reboot_hu
 	exit 0
 fi

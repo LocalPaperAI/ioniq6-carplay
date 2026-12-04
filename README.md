@@ -17,6 +17,13 @@ car's speakers; Apple Maps turn-by-turn draws on cluster + HUD. Last car test: 2
 | Vehicle CAN/DBus mapping toolkit (climate, radio, vehicle data) | **TODO** — plan in `docs/TODO-VEHICLE-MAPPING.md` |
 | Next stick session: wired capture for Now Playing/phone + DPI | **TODO** — procedure in `docs/SESSION-2026-12-03-STICK.md` |
 
+## Install (USB-only)
+
+`./install.sh /Volumes/<STICK>` arms the stick; on insert the payload runs
+`scripts/preflight.sh` (stock `vbtd`/framework hashes + Wi-Fi radio) and refuses unsupported
+units, changing nothing and leaving `INSTALL.log`. Full steps: `docs/INSTALL.md`; target matrix:
+`docs/SUPPORTED.md`. Undo: `./install.sh --uninstall /Volumes/<STICK>`.
+
 ## How it works
 
 ```mermaid
