@@ -14,6 +14,7 @@ Status as of 2026-12-04.
 | Phone pairing + AP bootstrap (BT iAP2, `IONIQ6-CarPlay`) | Working |
 | Media audio (AAC-LC 102 via `libcpaac`) | Working |
 | Cluster/HUD turn-by-turn (Apple Maps) | Working |
+| Waze / Google Maps → cluster/HUD TBT | Open — the iAP2 route guidance is the system/Apple Maps path; needs a receiver-side CarPlay maneuver tap (UWP `src/carplay-ar`/DiPO reference) |
 | Display scale / DPI (matches wired) | Fixed |
 | USB-only install/uninstall (`install.sh`, preflight gate) | Working |
 | Siri / phone calls (Opus 16/24 kHz, echo cancelling) | Partial — implemented, not fully re-verified |
