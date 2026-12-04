@@ -1,10 +1,9 @@
 #!/bin/sh
 # Install and enable the wireless-CarPlay boot unit on the head unit.
-# usage: install-boot-unit.sh [user@host] [port]
-#   default: sinon@192.168.68.150 2222
-# Prerequisite: the bridge files are already in /rw_data/om/iap2/ (see push_bundle.sh).
+# usage: install-boot-unit.sh <ssh-user>@<unit> [port]
+#   Prerequisite: the bridge files are already in /rw_data/om/iap2/ (see push_bundle.sh).
 set -eu
-H=${1:-sinon@192.168.68.150}
+H=${1:?usage: install-boot-unit.sh <ssh-user>@<unit> [port]}
 P=${2:-2222}
 D=$(cd "$(dirname "$0")" && pwd)
 U="$D/../build/iap2-bridge/out/om-iap2-boot.service"

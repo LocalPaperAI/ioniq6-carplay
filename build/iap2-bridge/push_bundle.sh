@@ -3,7 +3,7 @@
 # current SSH link drops. Reconnect on the car's own AP afterwards.
 # Files are streamed with `ssh cat >` (the unit has no sftp-server, so scp fails).
 set -eu
-HOST=${HOST:-sinon@192.168.68.150}; PORT=${PORT:-2222}
+HOST=${HOST:?usage: HOST=<ssh-user>@<unit> PORT=2222 $0}; PORT=${PORT:-2222}
 B=$(cd "$(dirname "$0")" && pwd)/bundle
 SSH="ssh -p $PORT -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 $HOST"
 SSID=$(grep -o 'IONIQ6-CarPlay' "$B/iap2_bridge.sh" | head -1)

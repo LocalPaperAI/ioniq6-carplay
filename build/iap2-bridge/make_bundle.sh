@@ -80,8 +80,8 @@ Logs: /rw_data/om/iap2-bridge-*.log, /rw_data/om/iap2bt.log, /rw_data/om/vbt-cap
 
 ## Media audio (optional, needs the unit's framework)
 On the Mac, with the unit reachable:
-    scp -P 2222 sinon@192.168.68.150:/app/lib/libCarPlayAppFramework.so unit-framework.so
-    mkdir -p unitlibs && scp -P 2222 sinon@192.168.68.150:'/lib/libc.so.6 /lib/libdl.so.2 /lib/libpthread.so.0 /lib/libm.so.6 /usr/lib/libgcc_s.so.1' unitlibs/
+    scp -P 2222 <ssh-user>@<unit>:/app/lib/libCarPlayAppFramework.so unit-framework.so
+    mkdir -p unitlibs && scp -P 2222 <ssh-user>@<unit>:'/lib/libc.so.6 /lib/libdl.so.2 /lib/libpthread.so.0 /lib/libm.so.6 /usr/lib/libgcc_s.so.1' unitlibs/
     FW=$PWD/unit-framework.so LIBS=$PWD/unitlibs OUT=$PWD/cpaac-out ./build_cpaac_zig.sh
     CPINC=$PWD/cpaac-out/cpaac.inc ./make_bundle.sh     # regenerates the script + libcpaac.so
 Then push libcpaac.so and the new iap2_bridge.sh and run 'on' again.

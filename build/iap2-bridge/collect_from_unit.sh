@@ -3,7 +3,7 @@
 # Uses `ssh cat` (no sftp-server on the unit, so scp fails there).
 set -eu
 D=$(cd "$(dirname "$0")" && pwd)
-HOST=${HOST:-sinon@192.168.68.150}; PORT=${PORT:-2222}
+HOST=${HOST:?usage: HOST=<ssh-user>@<unit> PORT=2222 $0}; PORT=${PORT:-2222}
 SSH="ssh -p $PORT -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 $HOST"
 echo "=== unit facts ==="
 $SSH 'echo -n "vbtd final: "; readlink -f /tmp/vbtd; ls -l /app/bin/vbtd /tmp/vbtd 2>/dev/null
