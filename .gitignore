@@ -25,3 +25,12 @@ third_party/ioniq5-mods/**/out/
 third_party/ioniq5-mods/owner-menu/dropbearmulti
 third_party/ioniq5-mods/owner-menu/trip*/*
 !third_party/ioniq5-mods/owner-menu/trip-cpr/RUN-SHEET.md
+
+# release artifacts embed the car AP PSK -> never commit
+dist/
+*.tar.gz
+
+# AP/Wi-Fi credentials and SSH keys
+wifi.txt
+iap2_ap.txt
+authorized_keys
