@@ -22,7 +22,9 @@ done unless the logs on the stick say so.
    `e3603e6b…` (`libCarPlayAppFramework.so`), and a Broadcom Wi-Fi radio (SDIO).
    Android-based Gen5W variants and units with no Wi-Fi radio (some EV6; no `wlan0`, empty
    `/sys/bus/sdio/devices`) are **not supported**: wired CarPlay only.
-2. The user's jailbreak stick has `sinon-busybox`; the unit is rooted; `/rw_data` is writable.
+2. The unit is rooted and `/rw_data` is writable; the user's jailbreak (SINON or any other) can run
+   `payload.sh` from a FAT/exFAT stick. A static busybox on the stick is optional (any name; the
+   payload falls back to the unit's `/bin/busybox`).
 3. Host: macOS with `zig`, `llvm` and `rustup` (x86_64-unknown-linux-musl) plus `python3` for
    the build; `shasum`, `cmp`, `cp`. (Or a bundle already built from these sources.)
 
@@ -30,7 +32,8 @@ done unless the logs on the stick say so.
 
 1. Read `docs/INSTALL.md`, `docs/REPRODUCE.md`, `docs/SUPPORTED.md`; confirm the gates above.
 2. Collect the unit inputs over SSH (ask the user for access):
-   `HOST=sinon@<unit> PORT=2222 build/iap2-bridge/collect_from_unit.sh`.
+   `HOST=<ssh-user>@<unit> PORT=2222 build/iap2-bridge/collect_from_unit.sh` (the SSH account your
+   jailbreak provides; the examples use `sinon`, the SINON account).
    Verify the shas against `docs/REPRODUCE.md`.
 3. Build, using the vendored upstream (defaults point at `third_party/ioniq5-mods/`):
    `build/iap2-bridge/build_iap2bt.sh`; `scripts/build-socketonly-shim.sh`;

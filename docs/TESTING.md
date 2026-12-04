@@ -1,6 +1,7 @@
 # Car-session checklist
 
-Everything below runs from the SINON USB stick (no SSH needed) unless stated otherwise.
+Everything below runs from the jailbreak's USB stick (SINON in our runs; no SSH needed) unless
+stated otherwise.
 Marker files are empty files at the stick root; they are consumed to `*.done` before a reboot.
 
 ## Before you start
@@ -29,7 +30,7 @@ Marker files are empty files at the stick root; they are consumed to `*.done` be
 1. Unplug the phone from USB; wait for wireless CarPlay.
 2. Play music 2–3 minutes (change track once).
 3. Insert the stick with a fresh `collect` marker: it copies logs, **no reboot**.
-4. Wait for `SINON.log` → `Finished successfully`, remove the stick.
+4. Wait for the listener log (e.g. `SINON.log`) → `Finished successfully`, remove the stick.
 5. On the Mac, inspect `collected/cpaac-live.log`:
    - `screenDisplay:` (descriptor values),
    - `playout (102, 10.0 s):` (margin, glitches, decode),
@@ -89,7 +90,7 @@ wireless path; do not ship it without matching the view areas.
 |---|---|
 | Stock boot + home Wi-Fi + SSH | `disable-ap` (hands over to the Wi-Fi payload) |
 | Back to AP/CarPlay | `enable-ap` |
-| Stop a stuck Wi-Fi payload | Reboot; the listener is single-slot (`SINON.log` `Running.`) |
+| Stop a stuck Wi-Fi payload | Reboot; the listener is single-slot (the listener log, e.g. `SINON.log`, says `Running.`) |
 | Remove the bridge autostart permanently | `disable-ap`, then leave `/rw_data/om/iap2/autostart` absent |
 
 ## H. Parked HUD demo (turn-by-turn)

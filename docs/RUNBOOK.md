@@ -22,7 +22,7 @@ head unit, with media audio from the car's speakers. Everything below was tested
 |---|---|
 | Car | Hyundai IONIQ 6, EU (same Gen5W firmware as the IONIQ 5; not ccNC) |
 | Firmware | `CE_E.EUR.S5W_L.001.001.260128` (the update method differs from the IONIQ 5, the stack does not) |
-| Unit state | rooted (SINON/core_pattern), dropbear SSH on port 2222, `/rw_data` writable |
+| Unit state | rooted (the jailbreak; SINON/core_pattern in our unit), SSH on port 2222, `/rw_data` writable |
 | Receiver | the car's own `AppProjection` / `libAirPlay` (no external box) |
 | Bluetooth | the car's own BCM4359/vbtd (patched) |
 | Wi-Fi | the car's own wlan0 (BCM4359/dhd), AP mode on 5 GHz |
@@ -279,7 +279,7 @@ One-shot test without changing the permanent flag: create `/rw_data/om/iap2/once
 
 ## 5. Verification
 
-On the AP (`ssh -p 2222 sinon@<unit-ip>`):
+On the AP (`ssh -p 2222 <ssh-user>@<unit-ip>`; `sinon` in the SINON setup):
 
 ```sh
 sh /rw_data/om/iap2/iap2_bridge.sh status
@@ -328,7 +328,8 @@ takes the credentials the car sends in `0x5703`), CarPlay prompt accepted.
 
 - **While the bridge runs, `wlan0` is the AP.** The unit is reachable from a client of
   `IONIQ6-CarPlay` at the address `wlan0` carries. In our runs the interface kept
-  `192.168.68.150`, so SSH is `ssh -p 2222 sinon@192.168.68.150` and clients get
+  `192.168.68.150`, so SSH is `ssh -p 2222 <ssh-user>@192.168.68.150` (`sinon` in the SINON
+  setup) and clients get
   `192.168.68.100-199` (the script also adds `10.42.0.1/24`; upstream documents
   `10.42.0.1`). Check your lease and `ip -4 addr` if unsure.
 - **The Mac loses its home internet on the AP.** Use iPhone USB tethering or Ethernet on the
@@ -336,7 +337,8 @@ takes the credentials the car sends in `0x5703`), CarPlay prompt accepted.
 - **Back to stock:** `sh /rw_data/om/iap2/iap2_bridge.sh off` (restarts AppProjection stock,
   reverts the bind, stops the bridge) and remove `/rw_data/om/iap2/autostart`, or reboot.
   With autostart removed, the next boot returns to the home Wi-Fi.
-- **No AP at all (emergency):** insert the SINON USB payload stick and reboot; the payload
+- **No AP at all (emergency):** insert the jailbreak USB payload stick (SINON in our setup) and
+  reboot; the payload
   brings up station Wi-Fi + dropbear (`192.168.68.150`). Note that the bridge evicts the OEM
   station stack at boot, so the two are mutually exclusive on `wlan0`.
 - The boot service stops trying after 2 boots that do not come up, and that path is what

@@ -103,7 +103,7 @@ Consequences and candidate fixes:
   per audio type. `libcpaac` adds the AAC-LC 102 format, decodes it with the car's GStreamer, and
   routes the stream as type 100 to `plug:main_mixer`.
 
-## 4. USB control (offline, via the SINON listener)
+## 4. USB control (offline, via the jailbreak's USB payload listener)
 
 ```mermaid
 stateDiagram-v2

@@ -1,7 +1,8 @@
 #!/bin/sh
-# SINON-listener payload: switch the wireless-CarPlay bridge between AP mode and stock mode,
-# offline (no network touched). Put this at the USB stick root as payload.sh, next to the
-# static sinon-busybox and with one empty marker file at the root:
+# USB payload for the SINON listener (or any jailbreak that runs `payload.sh` from the stick):
+# switch the wireless-CarPlay bridge between AP mode and stock mode, offline (no network
+# touched). Put this at the USB stick root as `payload.sh`, next to a static busybox
+# (`sinon-busybox`, `busybox`, or the unit's `/bin/busybox`) and with one empty marker at the root:
 #
 #   disable-ap   remove /rw_data/om/iap2/autostart, then reboot -> stock boot, joins the home
 #                Wi-Fi, SSH as usual (no need to join the car's AP)
@@ -28,11 +29,11 @@ if [ ! -f "$usb_root/payload.sh" ]; then
 fi
 
 # exFAT has no exec bit; use the stick's static busybox (the vendor one lacks sync/date/...)
-BB="$usb_root/sinon-busybox"
+if [ -f "$usb_root/sinon-busybox" ]; then BB="$usb_root/sinon-busybox"
+elif [ -f "$usb_root/busybox" ]; then BB="$usb_root/busybox"
+else BB=/bin/busybox; fi
 if [ -f "$BB" ]; then
 	cp "$BB" /tmp/.ctlbb 2>/dev/null && chmod 755 /tmp/.ctlbb && BB=/tmp/.ctlbb
-else
-	BB=/bin/busybox
 fi
 
 log() { echo "$(date 2>/dev/null) $*" >> "$usb_root/CONTROL.log"; "$BB" sync 2>/dev/null || sync; }

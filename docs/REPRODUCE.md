@@ -13,13 +13,13 @@ now-playing/phone metadata, occasional pops — see `README.md` / `docs/FINDINGS
 
 | Input | Where to get it | Notes |
 |---|---|---|
-| Rooted unit + SINON USB listener | the root procedure (separate) | `/rw_data` writable; the listener runs `payload.sh` from a FAT/exFAT stick |
+| Rooted unit + USB payload listener (any jailbreak; SINON is the reference) | the root procedure (separate) | `/rw_data` writable; the listener runs `payload.sh` from a FAT/exFAT stick |
 | macOS build host | — | `zig` (0.13/0.14 tested), `llvm@22` (`llvm-nm`/`llvm-readelf`/`llvm-objdump`), `rustup` stable + `x86_64-unknown-linux-musl`, `python3` |
 | Unit framework | `build/iap2-bridge/unit/libCarPlayAppFramework.so` | must be this unit's file; the shim is ABI-bound (reference sha `e3603e6b…`) |
 | Unit glibc 2.25 libs | `build/iap2-bridge/unitlibs/` | `libc.so.6 libdl.so.2 libpthread.so.0 libm.so.6 libgcc_s.so.1` |
 | Unit stock vbtd-51 | `build/iap2-bridge/vbtd51-stock` | reference sha `55e21d07…`; the patch checks it |
 | Upstream ioniq5-mods iap2-bridge share | vendored: `third_party/ioniq5-mods/iap2-bridge` | base for `iap2bt` source/Cargo and **opus 1.6.1** (GPL-3.0-or-later; `SHARE-NOTES.md`); the build scripts default to it; our modified template/source are in this repo |
-| USB stick | — | exFAT, with the SINON payload runtime (`sinon-busybox`) already used by the listener |
+| USB stick | — | exFAT; a static busybox is optional (any name; `sinon-busybox` in our runs) — the payload falls back to `/bin/busybox` |
 
 The unit files are proprietary and **not** committed (see `.gitignore` / `NOTICE.md`). Pull them
 once with `collect_from_unit.sh` (SSH) or copy them from the unit's rootfs image.
@@ -28,7 +28,7 @@ once with `collect_from_unit.sh` (SSH) or copy them from the unit's rootfs image
 
 ```sh
 cd build/iap2-bridge
-HOST=sinon@<unit> PORT=2222 ./collect_from_unit.sh
+HOST=<ssh-user>@<unit> PORT=2222 ./collect_from_unit.sh   # your jailbreak account; sinon in the SINON setup
 ```
 
 This writes `unit/libCarPlayAppFramework.so`, `unitlibs/*`, `vbtd51-stock` and prints the shas.
@@ -83,7 +83,7 @@ BUNDLE=/path/to/repo/build/iap2-bridge/bundle \
 
 `prepare-stick.sh` copies `payload.sh`, `iap2/{iap2_bridge.sh,iap2bt,libcpaac.so,
 om-iap2-boot.service}`, the cluster-capture script, and an empty `display.conf`. Insert the stick:
-the SINON listener runs the payload; the `deploy` branch copies the files, installs
+the jailbreak listener runs the payload; the `deploy` branch copies the files, installs
 `/etc/systemd/system/om-iap2-boot.service` (+ `multi-user.target.wants` symlink), sets
 `/rw_data/om/iap2/autostart` and `boot.trial=0`, then reboots.
 

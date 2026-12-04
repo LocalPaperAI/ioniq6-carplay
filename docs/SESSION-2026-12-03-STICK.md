@@ -22,7 +22,8 @@ Out of scope: CarPlay Ultra (`docs/TODO-CARPLAY-ULTRA-LIVI.md`), vehicle CAN map
 - Repo `LocalPaperAI/ioniq6-carplay`, unit inputs already collected in `build/iap2-bridge/`
   (`unit/`, `unitlibs/`, `vbtd51-stock`, `AP.txt`).
 - The upstream share for `iap2bt`/opus (`SHARE=...`).
-- The USB stick (exFAT) with the SINON runtime (`sinon-busybox`).
+- The USB stick (exFAT) with the jailbreak runtime (a static busybox; `sinon-busybox` in our
+  runs).
 
 ## 1. Prepare Stick A (wired capture)
 

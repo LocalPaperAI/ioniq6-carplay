@@ -68,7 +68,7 @@ adds the AAC-LC 102 stream and decodes it with the car's GStreamer).
 | `build/iap2-bridge/` | Generator, bundle/push scripts, `build_iap2bt.sh`, `build_cpaac_zig.sh`, `cave.s`/vbtd patch, `collect_from_unit.sh`, boot unit |
 | `templates/iap2_bridge.sh.in` | Modified upstream orchestration script |
 | `vendor/cpaac.c` | Modified shim (audio fix + diagnostics) |
-| `usb-control/` | Offline AP↔stock toggle, deploy (installs boot unit + autostart), collect — via the SINON USB listener |
+| `usb-control/` | Offline AP↔stock toggle, deploy (installs boot unit + autostart), collect — via the jailbreak's USB payload listener (SINON in our runs) |
 | `scripts/` | `prepare-stick.sh`, `build-socketonly-shim.sh`, `capture-cluster.sh`, `install-boot-unit.sh` |
 | `CHANGES.md` | What we changed vs the upstream ioniq5-mods share |
 
@@ -116,7 +116,7 @@ USB: iap2_display.conf / iap2_alsa.conf / iap2_margin.conf
 - To get SSH at home **without joining the AP**, use the USB control payload: a `disable-ap` marker
   removes autostart, reboots stock, and the Wi-Fi/SSH payload brings up the home network.
   `enable-ap` restores AP/CarPlay. See `usb-control/README.md`.
-- Emergency with no AP: insert the SINON payload stick at boot (station Wi-Fi + dropbear). The two
+- Emergency with no AP: insert the jailbreak payload stick at boot (station Wi-Fi + dropbear). The two
   are mutually exclusive on `wlan0`.
 - Rollback: `sh /rw_data/om/iap2/iap2_bridge.sh off`, remove `/rw_data/om/iap2/autostart`, reboot.
 

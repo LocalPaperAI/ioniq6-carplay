@@ -9,7 +9,7 @@ if [ "${1:-}" = "--uninstall" ]; then MODE=uninstall; shift; fi
 V=${1:?usage: $0 [--uninstall] /Volumes/<stick>}
 [ -d "$V" ] || { echo "not a mounted directory: $V"; exit 1; }
 [ -w "$V" ] || { echo "not writable: $V"; exit 1; }
-[ -f "$V/sinon-busybox" ] || echo "warning: no sinon-busybox on the stick (use the stick you jailbroke with)"
+{ [ -f "$V/sinon-busybox" ] || [ -f "$V/busybox" ]; } || echo "warning: no static busybox on the stick; the payload falls back to the unit's /bin/busybox (some applets may be missing)"
 
 if [ "$MODE" = "uninstall" ]; then
 	: > "$V/uninstall"

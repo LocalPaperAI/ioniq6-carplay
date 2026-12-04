@@ -1,5 +1,5 @@
 #!/bin/sh
-# Prepare the SINON stick for a car session.
+# Prepare the jailbreak USB stick for a car session.
 # usage: prepare-stick.sh /Volumes/IONIQ6 [markers...]
 #   bundle dir: $BUNDLE or ../build/iap2-bridge/bundle (relative to this script)
 # Copies: full payload.sh, iap2/{iap2_bridge.sh,iap2bt,libcpaac.so}, an EMPTY iap2/display.conf

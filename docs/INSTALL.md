@@ -5,8 +5,10 @@ different platform and are not this installer.
 
 ## What you need
 
-- a rooted head unit (the SINON USB listener runs `payload.sh` from a FAT/exFAT stick);
-- the stick you jailbroke with, `sinon-busybox` at its root;
+- a rooted head unit with a jailbreak that runs `payload.sh` from a FAT/exFAT stick (SINON or any
+  other USB payload mechanism);
+- that stick; optionally a static busybox on it (e.g. `sinon-busybox` or `busybox`) if the unit's
+  busybox lacks `sync`/`date` — the payload falls back to `/bin/busybox`;
 - the release (`dist/ioniq6-carplay-<ver>/`) or this repository;
 - macOS (the host scripts use `shasum`, `cmp`, `cp`).
 
@@ -15,8 +17,9 @@ different platform and are not this installer.
 The upstream `iap2bt`/Opus source is vendored in `third_party/ioniq5-mods/`; the car's proprietary
 files are not. Build and release:
 
-1. Collect the user's unit inputs over SSH: `HOST=sinon@<unit> PORT=2222
-   build/iap2-bridge/collect_from_unit.sh` (framework, glibc 2.25 libs, stock `vbtd-51`).
+1. Collect the user's unit inputs over SSH: `HOST=<ssh-user>@<unit> PORT=2222
+   build/iap2-bridge/collect_from_unit.sh` (the account your jailbreak provides; `sinon` is the
+   SINON example) — framework, glibc 2.25 libs, stock `vbtd-51`.
 2. `build/iap2-bridge/build_iap2bt.sh`, `scripts/build-socketonly-shim.sh`,
    `CPINC=/tmp/cpaac-sock/cpaac.inc build/iap2-bridge/make_bundle.sh` (fresh `AP.txt`).
 3. `scripts/make-release.sh`; then the USB steps below.

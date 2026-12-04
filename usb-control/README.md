@@ -1,8 +1,9 @@
 # USB control: switch the bridge between AP and stock (offline)
 
-The head unit is rooted and runs the SINON USB listener, which executes `payload.sh` from the
-stick **as root** at boot/insertion. This gives a way to disable the wireless-CarPlay AP without
-joining it: at home the unit boots stock, joins the home Wi-Fi and SSH works normally.
+The head unit is rooted and runs a USB payload listener (SINON or any other jailbreak), which
+executes `payload.sh` from the stick **as root** at boot/insertion. This gives a way to disable
+the wireless-CarPlay AP without joining it: at home the unit boots stock, joins the home Wi-Fi
+and SSH works normally.
 
 No network is configured or changed by this payload; it only toggles the bridge's autostart flag
 and reboots the head unit.
@@ -12,7 +13,7 @@ and reboots the head unit.
 ```
 / (USB root)
 ├── payload.sh          this directory's payload.sh
-├── sinon-busybox       already on the SINON stick (static x86-64, full applets)
+├── busybox             optional static busybox (on the SINON stick it is `sinon-busybox`)
 ├── disable-ap          empty marker: next boot = stock (home Wi-Fi, SSH)
 ├── enable-ap           empty marker: next boot = AP + CarPlay
 └── (any iap2/ files for a future deploy payload)
@@ -42,13 +43,15 @@ cannot cause a boot loop. `CONTROL.log` on the stick records each step (synced).
 - If the stick's current `payload.sh` is the Wi-Fi/SSH bring-up script, back it up first, e.g.
   `mv payload.sh payload.wifi.sh`, then put this one in place. To use the Wi-Fi payload again,
   swap the names back.
-- The SINON listener is single-slot (`SINON.log` says `Running.` while a payload is alive); wait
-  for `Finished successfully.` before pulling the stick. The skill in
+- The listener is single-slot (its log, e.g. `SINON.log`, says `Running.` while a payload is
+  alive); wait for `Finished successfully.` before pulling the stick. The skill in
   `docs/RUNBOOK.md` covers the details.
-- exFAT has no execute bit; the payload copies `sinon-busybox` to `/tmp` and `chmod 755`s it.
+- exFAT has no execute bit; the payload copies the static busybox (`sinon-busybox`/`busybox`) to
+  `/tmp` and `chmod 755`s it.
 - `enable-ap` also resets `boot.trial` to 0; this is the same counter the boot service uses to
   fall back to stock after two failed boots.
 - **Stock-mode SSH:** when there is no marker **and** `/rw_data/om/iap2/autostart` is absent,
-  the control payload hands over to `payload.wifi.sh` (the original SINON Wi-Fi/SSH bring-up).
+  the control payload hands over to `payload.wifi.sh` (the jailbreak's original Wi-Fi/SSH
+  bring-up; SINON in our setup).
   That is how SSH comes up on the home network in stock mode; with the AP active the handover
   is skipped (the two would fight over `wlan0`).
