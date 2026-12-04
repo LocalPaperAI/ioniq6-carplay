@@ -1,0 +1,436 @@
+#!/bin/sh
+# install_menu.sh - install/update my own Ioniq 5 head-unit home menu (owner personalization).
+# Run as root from the owner menu's "Run from USB" (it runs USB scripts as root). Stages files to
+# /rw_data, bind-mounts the changed QML over /app (the firmware partition is never written), installs
+# a small systemd helper service, restarts the home screen, verifies, and logs to /rw_data/om.
+# Fully reversible: a reboot drops the bind-mounts and restores the stock menu.
+set -u
+ROOT="${ROOT:-}"
+STAGE="${ROOT}/rw_data/om/stage"; ICONP="${ROOT}/rw_data/om/owner_99.png"; LOGSP="${ROOT}/rw_data/om/logs_99.png"
+HQ="${ROOT}/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml"
+BUILD="${BUILD:-5W.XXX.S5W_L.001.001.260128}"
+FORCE_BIND="${FORCE_BIND:-0}"; NO_RESTART="${NO_RESTART:-0}"; NO_PERSIST="${NO_PERSIST:-0}"
+TARGETS="
+/app/share/AppHomeScreen/qml_eco3.0/component/QMenuPageNoDrag.qml|QMenuPageNoDrag.qml
+/app/share/AppHomeScreen/qml_eco3.0/component/QMenuItemNoDragComp.qml|QMenuItemNoDragComp.qml
+/app/share/AppHomeScreen/qml_eco3.0/HomeScreen/QHMI_HomeScreenMain_Advanced.qml|QHMI_HomeScreenMain_Advanced.qml
+"
+find_log_dir(){ [ -n "${LOGDIR:-}" ] && { echo "$LOGDIR"; return; }
+  for m in $(awk '$3=="vfat"||$3=="exfat"||$3=="fuseblk"||$3=="ntfs"{print $2}' /proc/mounts 2>/dev/null); do
+    : > "$m/.om_wtest" 2>/dev/null && { rm -f "$m/.om_wtest"; echo "$m"; return; }; done
+  mkdir -p "${ROOT}/rw_data/om" 2>/dev/null; echo "${ROOT}/rw_data/om"; }
+LOGDIR_R="$(find_log_dir)"; LOG="$LOGDIR_R/menu-install.log"; : >> "$LOG" 2>/dev/null || { LOGDIR_R="${ROOT}/rw_data/om"; LOG="$LOGDIR_R/menu-install.log"; }
+logf(){ echo "[menu-install] $*"; echo "[$(date '+%H:%M:%S' 2>/dev/null)] $*" >> "$LOG" 2>/dev/null; sync 2>/dev/null; }
+om_status(){ echo "$*" > "$LOGDIR_R/om.status" 2>/dev/null; echo "$*" > "${ROOT}/rw_data/om/om.status" 2>/dev/null; sync 2>/dev/null; }
+STEPFAIL=""
+# the result as a pop-up on the screen (Run from USB shows no progress). After the home screen restart:
+# a pop-up sent while the screen switches is never drawn.
+done_popup(){ [ -z "$ROOT" ] && [ -f /rw_data/om/om_popup.sh ] || return 0; sleep 3
+  OM_POPUP_WAIT=15 sh /rw_data/om/om_popup.sh "Owner menu $MODE - $1" "$2 - log: menu-install.log" 12000 >/dev/null 2>&1; }
+DONE=""; trap 'ec=$?; [ -z "$DONE" ] && { logf "ABORTED exit=$ec"; om_status "FAIL aborted exit=$ec$STEPFAIL"; done_popup FAILED "aborted (exit $ec)$STEPFAIL"; }; sync 2>/dev/null' EXIT
+MODE=""; for a in "$@"; do case "$a" in install|ensure|uninstall|status) MODE="$a"; break;; esac; done
+[ -z "$MODE" ] && [ -f "$LOGDIR_R/owner-menu.cmd" ] && { c=$(head -n1 "$LOGDIR_R/owner-menu.cmd"|tr -cd a-z); case "$c" in install|ensure|uninstall|status) MODE="$c";; esac; }
+[ -n "$MODE" ] || MODE=install
+logf "==== menu-install ($MODE) host=$(uname -n 2>/dev/null) kernel=$(uname -r 2>/dev/null) uid=$(id -u) smack=$(cat /proc/self/attr/current 2>/dev/null) ===="
+[ "$(id -u)" = 0 ] || [ -n "$ROOT" ] || { logf "FATAL not root"; om_status "FAIL not-root"; exit 1; }
+san(){ printf "%s" "$1" | tr -d "\"\\|&" | tr -cd " -~"; }
+bake_proof(){ f="$1"; V1="Hyundai Ioniq 5 - infotainment head unit"; V2="S/W  $(san "$BUILD")"; V3="$(san "$(uname -nsrm 2>/dev/null)")"; V4="$(san "$(id 2>/dev/null)")"
+  V5="smack=$(san "$(cat /proc/self/attr/current 2>/dev/null)")  caps=$(san "$(grep CapEff /proc/self/status 2>/dev/null|awk "{print \$2}")")  bringup=$(san "$(cat /sys/fs/smackfs/bringup-switch 2>/dev/null)")"
+  V6="$(san "$(date '+%Y-%m-%d %H:%M' 2>/dev/null)") - installed from USB"
+  i=1; for v in "$V1" "$V2" "$V3" "$V4" "$V5" "$V6"; do sed -i "s|@RL$i@|$v|" "$f" 2>/dev/null; i=$((i+1)); done; }
+stage_files(){ mkdir -p "$STAGE" "${ROOT}/rw_data/om" 2>/dev/null
+  base64 -d > "$ICONP" <<'ICON_B64'
+iVBORw0KGgoAAAANSUhEUgAAAGMAAABjCAYAAACPO76VAAAMqElEQVR4nO2dW2wc13nH/985s1fu
+Li/WxVYV6kbbslUnbuIEVdGUkhFFLhAgSFOqQIugqAG7adoCRd4aoBCFvARt0aAPAQob6EPTFgYJ
+FAVqx0jcYkk3jpBYSNJYiRNZolBJ1iWSzav2NnO+fx9mllxS1KXSkDuU5//Cs7tnzpw5v/m+cz8E
+UqVKlSpVqlSpUqVKlSpVqlSpUqVK9YGXdDsD9yxy6RkEAIRdy8sHTkePGlSrHsZoAd74Mo2NWVTp
+gTRdyN0HREdpQgDLteNH7NtRne7bcZZ9GBtb/jspq12TVG0MNzVGiyPiAOBXqte255A5RGM+Q/W3
+C/VhkISxArpLMPaCsfY148kr7+yvvA0AkZUQkmwXlmwY7fpAhNu/felXvVzPlwF83uYLFZCg+oDf
+CqNCIZkMxGYAa6CN64GIVEn5m7Of7HstSs9ARLv1OLdTcmEcpcGxsOB2/Nf0qFj7lzZXzGp9DnCB
+gwAQid56tp+EEJIARcQzxR4IAPqtl+q/vPxnF3/n8fdAWkhoZUlTMmFEILaPnRzIbB78VymWDuv8
+NIQaALAwnflmx1MsC1OEClJsZcCoX39H5+f/4OyhwTc73V6SlDwYkWva9p/vDmRt5VVTKn9cZ675
+YuBFpnCzwl/2NJ3VA+ECWyx7dMG0NhcOnz0w+GYSXVbymn/jMBDDrBReMqXyx3X6qi9GMncLAkKI
+GM9dn3dipN9k8y/vOn55KwTE0WQ1fxOVmbb72PmdK0dNeeBTOnPNF2sy4Y93B2IxaI11jeuB5Ipb
+pOX+GYRgX7I8Q3IyE7mNna9efRT53FvQwIo6gdy9RSyFo7gACA28/gc8nZn+wzOf3PZPSarQk2MZ
+41GRGXzFFIoZqNO4QUAAAYzWaiT4le3fO1cAoKv25LugZMAgBUfE7Xj5yoPieZ9HbY4C2LhBhNeJ
+YauuXrn8aJbyNESIsWSUQyIyMTwBCwA2i9+2PaUedYHCQGIHgbAZIAakgEKMAMDISMwPdJdKBIzJ
+q2FJEfaz4MpRi3hBAARULZsNAXHooRPvFsdF3LLR3y4pETAwAh2u0oPwQ3A+2sW2JiDaHwKf8Exv
+oY5NAIDR7jdmug+DFIjwTPN8BYLdDFoAcIuK+15BABAI1dHkCz3I8mEASEIzt/swIpmAhCDqEa8h
+iM74VIgyEc1aIEEw1BMh4AG6xiC49NcYCDQT1zPcq5IBgxTMoS7gu/AygIBrBkKi68UI/WZDkLkA
+ABhBR6LdUfdhhKUsF44M1kE9L5ksAHLNQAAASfE8od+8PtOw55cidFfdhwFgeCLMh4hUYdpmESp2
+EGFYJZ8jiB9cPbClFg3FpDAAYPJAWHFT5d+0sRCIiL1hljQuEAAIQqwVGo5BRNsvQ7eViExAREGa
+s9/9xmn6/n+bYgkiHa2cGEEApMlkxS3MXjN+7hWQMnkAiWhRJQMGEA4UHjumVH5VTFiFA4gXhACE
+OlOuGCi/cfq3tl0FkAgXBSQJxhFxGKP93089VNX5uXHb228JFyz+HgcIOrX5otX56Slmyl+PVo0k
+ZrYvOTAAYAQK0rRa/hddbf6sLZY9qLo4QICqYj0ACgn83596amA2SiQRVgEkDUZUMBeeGXwffu0I
+XTBtikVLRhZy9yCcWCO2WDRaq//xO/t3fx9jtOkc+O0kohijnTq444QuLBwmecmWej2AAagaRgHu
+oPkKgCRdYPIFK7m8cwvzz5/5zd0vokoviatDkgcDWKw/zh4afLN1+cpT2qp/2/b1e5IvGIAOYIBw
+hi7qkiy1lEAlQEeqg+eJ17/JA3jK1WoHzuzf+eJwlR4OSnCLu3dNXR+pvKXGxiyOHHEAsOuNS89a
+Y78shdw+QMBmI1xR6Jwuui9jjFgLyech1kLr16+Itf/gri18ferQntmkrpdqK9kwAHQu8Xx87GS2
+uXPrM1D3ORE8TRdsMoVikVSIMdDagoNn3hcxx2Hk312r9q2z+/dcidJJ3DqplUo+jLZWrOLYfo6F
+3Oz7m9DUIfgNeqWS6EL9ssvUL049tWe2HW+EtOOAJqnVdH+IFJAWvM0yf9IMV6teEqZS/z/aUJld
+JlIwOirYN7r0DCNRbb5BrWDjwgCw6psvADboVrKNAYMUjI+b4c2bBQAmDxxQ3MoCwmEOGZ6ATF4F
+MbIx6ozkwiAF4zAYAW62/HLwJzP94qbJBSNSUlYG+uWtwd7ZVVtNY7TDmydk8sABl1QwyYNByghg
+xjsADFfpXSxd/igEj6uYjyAIPgznl8XaITAsd0IhXgZ0/iWTyVwmeA6qP4aRH9tC4Ye/eGzzfMc9
+LELLSlRTNzkwSBmemLCTBw8GADD0rVM5DlSegcVnofx1MfKY5PMQY8DAB6jRFrL2vDbCDrnnQTIe
+YCwEBJ0P12xcEGN+gIx5WQP7ytSTD/0yumeioCQDRkcfYtfxy1uNJ38ixO9JNrsX1oS97VaDAJQC
+Cihy4xYyRGFConESAYQ0ks0ak89BjIGr165A+B9O5e+nnhw8CSSnL9JdGB29691vnN4i2d4vCfWL
+plDcqs062KwrRVRAAxETle9tBgdvDItAQZIgTCZjTU8P3PVaS4T/EjSDv5v6xNDJKD9d7aV3D0aH
+NQy9celZWvmqLZW36cIc1PmBCAzaA5nR2JMsy+2dgFhlQQNJCpyIeLZSgavVWuLJXwfvXv3bqUNP
+zQ5Xq17bVa63ugMjAvGh77y9LVfu/0dTKh/W2jzUbwUisIv7MhZzGBOI5WGSqmKMtX190FrtFFr1
+Z0/92t43OlaLrKvbWv8h9Co9iLg9k+cO5yoDJ6RYPOzm3gvoNylGvGUbZNYORBjFGAsog+n3AjHy
+iORyE4+8dfov2gsk1nvP3/paRuST93z3/HOmWH6BfhPqN5yIsbfw950JxAXixlnDcOJKvE2bJJh5
+/8VTTzzyfJRnWa+K3VuPmwAUVCcsADf0vYtHJZsb1UZNoQFETMegX5dAgIgaCPTfuxZ4vZXnHv3Z
+mV6Zb37p58B0BGTNK/Z1McPhKiwOHgz2vH7uqN20dVSb9QAaSFgAWCqcboFYSkBE4AVzs77t7zui
+RfPSIoR1GAFeezcVVdZ7Xj//nCkWX9BmwwddVDcgGSBWXdajvlepZNzC/Iunnnjs+fXYFbu2lhGu
+wHC7Js4cMuXyC9pqaqJBLGs0SCaYnwu8zZuee/hHb41CxA2Ta+rW184yovM/dh2/vNWS/wNrttBv
+MlGu6fZLfAhjnC3kPX92/tOnP/rh19bSQtbOMvZBQBrjgm9KsWcr/aZuKBBhpS5CNQwC2kL2m4+f
+PPkgAK7VKW9rA4PhKozdr5/7gu0bOOQWZgKIhK2mjQKifY2I0VbD2d7y1oD8WlShr4lHiR9GOB3K
+vd+ffUCyma9pbV5FokOJNhqIdh6N8dz0jDPFwhf2/uwnwwi3Ksd+3N5aWIbBsWPqt2b+3FZ6H9RW
+h3vagCAW41EhGc+oYnT5hfEpXnOL2uKPTFx8wOXwczFmgM4HVjkDZEOBWAo7UyxYrdee/sVjT1Tj
+rszjtYwJWIhQM+5PbaX3AQ1aqx7GskFBACRgBST/anki8ShGy6CAwPbj5/NZlZMmn9sVTQiZ+wLE
+UpjIZJxpuiff3rfvp3HOgcRnGWPhDqAC5WlbKu1mo87l6d8XIEDSeaWCRwn+CACGYyzD2BJqn0yj
+4O+KZ0kT7Qha7NF2xt6YIADCCI02GgD4mY+dOJGZRHz7AWODMQ7o0CnmAPyGNhsii+7pfgGx1O9g
+o0nks7vmyjIEkdg6gfHAiGbGeO3iPsllh9ioc3HO+r4BsXRvQp3tKWaNep8G4nNVsSTS3kdN8AmT
+yxsK9H4FEeZDACVE+CQAbImpVRVr01Y0+ASMAWTl4P/9BAIQ0DBogSIf+diJE5nxmHbMxgJjMjrh
+AEb20vkQ4A6OtNuYIKKw0G8Bwp3AdDGqN+65mxCPZYyGSzABlqEawgBwn4II/yooVrxGb28l/GL0
+nmHc+2RJND98Zv/JvlyhtIetpoOAoVNdjLTsQZev2F8lHLllgHcQRtgzXhmWKCiMBgG45O8Xw0B4
+imr0edVwlCYk+j4MqwvU9uR7/AYfBnAe2JcAGG1VKhCwbEtly6AFmMXSuembKDcDdMcWcfuwLN6X
+YQKdINr377jfTQ+rXPk91ZpSD9isx1bvxgajrtf9vCm8qgvzZdInVATQDke4wjrMsiOlltQ5stBZ
+sNE1N8ZvB/SGa6Tz3je7piMTxrAj5soX4oZrlITJGLkWfv/TWFpUqRKie/Zzy/SB/KdTQshK00uV
+KlWqVKlSpUqVKlWqVKlSpUqVKlWqVKlSxaj/A7rxcU6HOKsCAAAAAElFTkSuQmCC
+ICON_B64
+  base64 -d > "$LOGSP" <<'LOGS_B64'
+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
+LOGS_B64
+  [ -s "$ICONP" ] && [ -s "$LOGSP" ] && logf "OK   stage icons" || { logf "FAIL stage icons"; return 1; }
+  cat > "$STAGE/QMenuPageNoDrag.qml" <<'Q_QMenuPageNoDrag_qml'
+import QtQuick 2.0
+import "common"
+import HMIEVENTS 1.0
+import AppHome_Enum 1.0
+GridView {
+    id: root
+    property var rootView
+    property var parentView
+    property int pageIndex
+    property int selectedItemId
+    property var pageModel
+    property string imgPath: defineModel.prefixImg99
+    signal itemClicked(int _itemID, var _tonedown)
+    property bool isFullMode: AppHomeModel.isFullMode
+    property bool isWideScreen: AppHomeModel.isWideScr
+    property bool isFullScreen: isFullMode && isWideScreen
+    property bool _isAdvancedMode: AppHomeModel.isAdvancedMode
+    signal itemPressAndHold()
+
+    property string imageEditBG: isWideScreen ? defineModel.home_bg_icon_edit_p : defineModel.home_bg_icon_edit_s_p
+    property string imageP: defineModel.home_bg_icon_p
+
+    model: pageModel
+
+    // ---- MOD owner-menu: entries described in QML ------------------------------------------
+    // extraEntries is a list of {itemID, label, iconN, ...}.  A page model always has one row per
+    // cell; the cells the firmware does not use hold rows with visible === false.  The extra
+    // entries are drawn in those free cells by the page's own delegate, from a ListModel with the
+    // same role names that is laid out in a grid on top of the page (a placeholder row for every
+    // cell the firmware uses).  Entries that do not fit on the page are left out.
+    property var extraEntries: []
+    ListModel { id: extraModel }
+    function rebuildExtra()
+    {
+        extraModel.clear()
+        if (!extraEntries || extraEntries.length === 0 || !pageModel)
+            return
+        var blank = { itemID: -1, label: "", iconN: "", iconP: "", iconF: "", iconD: "", visible: false,
+                      visibleForEdit: false, tonedown: false, isAVSelected: false, isdummy: false, pos: -1 }
+        var next = 0
+        for (var i = 0; i < pageModel.getCount(); i++) {
+            var e = {}
+            for (var k in blank)
+                e[k] = blank[k]
+            if (next < extraEntries.length && pageModel.getItem(i).visible !== true) {
+                for (k in blank)
+                    if (extraEntries[next][k] !== undefined)
+                        e[k] = extraEntries[next][k]
+                e.visible = true
+                next++
+            }
+            extraModel.append(e)
+        }
+    }
+    onExtraEntriesChanged: rebuildExtra()
+    onCountChanged: rebuildExtra()
+    Component.onCompleted: rebuildExtra()
+    Connections {
+        target: root.pageModel ? root.pageModel : null
+        ignoreUnknownSignals: true
+        onDataChanged: root.rebuildExtra()
+        onModelReset: root.rebuildExtra()
+    }
+    Grid {
+        z: 2
+        columns: Math.max(1, Math.floor(root.width / root.cellWidth))
+        Repeater { model: extraModel; delegate: root.delegate }
+    }
+    // ---- end MOD ---------------------------------------------------------------------------
+    delegate:
+        Item{
+        id: itemContent
+        property bool atPressState: true
+        width: root.cellWidth
+        height: root.cellHeight
+        Component{
+            id: idItemAllmenus
+            QMenuItemNoDrag{
+                id: idCusMenuItem
+                firstPress: itemContent.atPressState
+                isEmptyItem: !(model.visible === true)
+            }
+        }
+
+        Timer {
+            id: delayPressTimer
+            interval: 100
+        }
+
+        Loader{
+            id: menuItem
+            sourceComponent: idItemAllmenus
+            anchors.fill: parent
+            property int pageIndex: root.pageIndex
+            property int itemIndex: index
+            property int itemId: itemID
+            property int fontSize: 39
+            QEnlargedMouseArea {
+                id: mouseArea
+
+                enabled: model.visible === true
+
+                widthLeftMultiple:      (menuItem.itemIndex % (nbrItemsPerPage/2) == 0)      ? 1.25 : 1.0
+                widthRightMultiple:     ((menuItem.itemIndex+ 1) % (nbrItemsPerPage/2) == 0) ? 1.25 : 1.0
+                heightTopMultiple:      menuItem.itemIndex < nbrItemsPerPage/2               ? 1.5 : 1.0
+                heightBottomMultiple:   menuItem.itemIndex >= nbrItemsPerPage/2              ? 1.5 : 1.0
+
+                onReleased: {
+                    timerLongPress.stop()
+                    if(itemContent.atPressState && !tonedown){
+                        QML_Handler.qmlSendEvtKey(HMIEVENTS.EVT_HOME_SOUND_BEEP_PLAY)
+                        root.itemClicked(itemID, tonedown)
+                    }
+
+                    itemContent.atPressState = false
+                }
+
+                onPressed: {
+                    delayPressTimer.start()
+                    timerLongPress.start()
+                    itemContent.atPressState = true
+                }
+                function onLongPress(){
+                    if(itemContent.atPressState){
+                        QML_Handler.qmlSendEvtKey(HMIEVENTS.EVT_HOME_SOUND_BEEP_PLAY)
+                        itemPressAndHold()
+                    }
+                    timerLongPress.stop()
+                }
+
+                onPositionChanged: {
+                    if(!containsMouse && itemContent.atPressState) {
+                        itemContent.atPressState = false
+                    }
+                }
+
+                Timer {
+                    id: timerLongPress
+                    interval: 650
+                    running: false
+                    repeat: false
+                    onTriggered: {
+                        mouseArea.onLongPress()
+                    }
+                }
+
+                onCanceled: {
+                    timerLongPress.stop()
+                    itemContent.atPressState = false
+                }
+            }
+        }
+    }
+}
+Q_QMenuPageNoDrag_qml
+  grep -q "MOD owner-menu" "$STAGE/QMenuPageNoDrag.qml" && logf "OK   stage QMenuPageNoDrag.qml" || { logf "FAIL stage QMenuPageNoDrag.qml"; return 1; }
+  cat > "$STAGE/QMenuItemNoDragComp.qml" <<'Q_QMenuItemNoDragComp_qml'
+import QtQuick 2.0
+import "common"
+import HMIEVENTS 1.0
+import AppHome_Enum 1.0
+
+Item {
+    property bool fontBold: false
+    property int fontLineHeight: 39
+    property bool labelVisible: true
+    property int iconTopMargin: 51
+    property int iconTopMarginShadow: 36
+    // MOD owner-menu: an icon name that is a file: URL is used as it is
+    function iconUrl(name) { return name.indexOf("file:") === 0 ? name : imgPath + name }
+    property var iconSource: [iconUrl(iconN), iconUrl(iconP), iconUrl(iconF), iconUrl(iconD)]
+    property bool icoPressed: mouseArea.pressed && mouseArea.containsMouse && firstPress
+    property bool icoFocus: false
+    property bool icoDim: tonedown
+    property bool isDummy: isdummy
+    property string textNormalColor: HomeThemeHelper.normalTextColor
+
+    Q_ThemeImage {
+        id: imageIconNormal
+        anchors.centerIn: parent
+        themeSource: isEmptyItem ? "" : defineModel.home_bg_icon_n
+    }
+
+    Loader{
+        id: imageItemPLoader
+        source: !isDummy && !isEmptyItem && !icoDim ? "QMenuItemNoDragImagePComp.qml" : ""
+        anchors.centerIn: parent
+        width: parent.width
+        height: parent.height
+        visible: icoPressed
+    }
+
+    Loader {
+        id: idDisplayIcon
+        anchors.top: parent.top
+        anchors.topMargin: iconTopMargin
+        anchors.horizontalCenter: parent.horizontalCenter
+        source: icoDim && !isDummy && !isEmptyItem ? "QMenuItemNoDragImageDComp.qml" : !icoDim && !isDummy && !isEmptyItem ? "QMenuItemNoDragImageNComp.qml" : ""
+    }
+
+    Loader {
+        id: idDisplayText
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.verticalCenter: idDisplayIcon.bottom
+        width: parent.width - 10
+        sourceComponent: !isDummy && !isEmptyItem && labelVisible ? menuLabel : undefined
+    }
+
+    Component {
+        id: menuLabel
+        QText{
+            id: itemText
+            visible: !isDummy && !isEmptyItem && labelVisible
+            anchors.horizontalCenter: parent.horizontalCenter
+//            width: parent.width - 12
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            color: icoDim ? HomeThemeHelper.disableTextColor : textNormalColor
+            opacity: ((AppHomeModel.dayLightSuffix === "#GUI_DAY") && icoDim) ? 0.2 : ((AppHomeModel.dayLightSuffix === "#GUI_NIGHT") && icoDim) ? 0.35 : 1
+            font.pixelSize: fontSize
+            font.bold: fontBold
+            lineHeightMode: Text.FixedHeight
+            lineHeight: fontLineHeight
+            wrapMode: Text.Wrap
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.verticalCenterOffset: (38+((lineCount-1)*39)/2)
+            text: TranslationsModel.getDefineLocalize(label) + AppHomeModel.textUpdate
+            Component.onCompleted: {
+                if(itemText.lineCount > 2)
+                {
+                    itemText.font.pixelSize = 27
+                    itemText.anchors.verticalCenterOffset = (38+((lineCount-1)*27)/2)
+                }
+            }
+        }
+    }
+}
+Q_QMenuItemNoDragComp_qml
+  grep -q "MOD owner-menu" "$STAGE/QMenuItemNoDragComp.qml" && logf "OK   stage QMenuItemNoDragComp.qml" || { logf "FAIL stage QMenuItemNoDragComp.qml"; return 1; }
+  cat > "$STAGE/QHMI_HomeScreenMain_Advanced.qml" <<'Q_QHMI_HomeScreenMain_Advanced_qml'
+__QML_REPLACED_AT_BUILD__
+Q_QHMI_HomeScreenMain_Advanced_qml
+  grep -q "MOD owner-menu" "$STAGE/QHMI_HomeScreenMain_Advanced.qml" && logf "OK   stage QHMI_HomeScreenMain_Advanced.qml" || { logf "FAIL stage QHMI_HomeScreenMain_Advanced.qml"; return 1; }
+  bake_proof "$STAGE/QHMI_HomeScreenMain_Advanced.qml"; logf "OK   staged+baked"; return 0; }
+RW=0; APPLY=bind-mount
+try_rw(){ [ "$FORCE_BIND" = 1 ] && { logf "remount: forced bind (test)"; return 1; }
+  mount 2>/dev/null | grep -qE " on ${ROOT:-}/ .*\bro\b" || { logf "OK   rootfs already rw"; RW=1; return 0; }
+  mount -o remount,rw ${ROOT:-/} 2>>"$LOG"; rc=$?; [ $rc = 0 ] && { logf "OK   remount / rw"; RW=1; return 0; }; logf "WARN remount rw rc=$rc -> bind-mount fallback"; return 1; }
+apply_menu(){ try_rw
+  for t in $TARGETS; do real="${t%|*}"; base="${t#*|}"; rp="${ROOT}$real"
+    if [ "$RW" = 1 ]; then cp -p "$rp" "$rp.orig" 2>/dev/null; cp "$STAGE/$base" "$rp" 2>>"$LOG" && { chsmack -a _ "$rp" 2>/dev/null; logf "OK   wrote $base (in-place)"; } || logf "FAIL write $base"
+    else umount "$rp" 2>/dev/null; mount --bind "$STAGE/$base" "$rp" 2>>"$LOG" && logf "OK   bind $base" || logf "FAIL bind $base"; fi; done
+  APPLY=$([ "$RW" = 1 ] && echo in-place || echo bind-mount); logf "OK   apply=$APPLY"; }
+install_persistence(){ [ "$NO_PERSIST" = 1 ] && return 0
+  # The menu QML is applied by bind-mount (session-only): a reboot restores the stock menu, and you
+  # re-run this installer to reapply it. Only the small localhost helper service is made persistent.
+  mkdir -p "${ROOT}/etc/systemd/system/multi-user.target.wants" 2>/dev/null
+  # @OM_SVC_UNIT@
+  [ -z "$ROOT" ] && { systemctl daemon-reload 2>/dev/null; systemctl enable om-svc.service 2>/dev/null; systemctl start om-svc.service 2>/dev/null; }
+  logf "OK   helper service persisted (menu is session-only)"; }
+restart_home(){ [ "$NO_RESTART" = 1 ] && return 0; p=$(pidof AppHomeScreen 2>/dev/null); [ -n "$p" ] && { kill $p 2>/dev/null; logf "killed AppHomeScreen $p"; }
+  i=0; while [ $i -lt 20 ]; do sleep 1; np=$(pidof AppHomeScreen 2>/dev/null); [ -n "$np" ] && [ "$np" != "$p" ] && { logf "OK   AppHomeScreen relaunched $np"; return 0; }; i=$((i+1)); done; logf "WARN AppHomeScreen not relaunched in 20s"; }
+verify(){ ok=0; for t in $TARGETS; do real="${t%|*}"; grep -q "MOD owner-menu" "${ROOT}$real" 2>/dev/null && ok=$((ok+1)); done; echo $ok; }
+do_common(){ stage_files || { logf "RESULT: FAILURE stage"; om_status "FAIL stage$STEPFAIL"; DONE=1; done_popup FAILED "the menu files could not be staged$STEPFAIL"; exit 1; }
+  apply_menu; install_persistence; v=$(verify); logf "VERIFY menu in $v/3 live files"; restart_home
+  if [ "$v" = 3 ]; then logf "RESULT: SUCCESS ($MODE apply=$APPLY persist=$([ "$RW" = 1 ] && echo yes||echo no))"; om_status "OK $(date '+%H:%M' 2>/dev/null) menu=applied($APPLY) persist=$([ "$RW" = 1 ] && echo yes||echo no) uid=$(id -u) kernel=$(uname -r)"
+    DONE=1; done_popup done "the menu is applied ($APPLY) and the helper service runs"
+  else logf "RESULT: PARTIAL menu=$v/3$STEPFAIL"; om_status "FAIL menu=$v/3 apply=$APPLY$STEPFAIL"; DONE=1; done_popup FAILED "the menu is in $v of 3 files$STEPFAIL"; fi; }
+do_uninstall(){ try_rw; for t in $TARGETS; do real="${t%|*}"; rp="${ROOT}$real"; umount "$rp" 2>/dev/null; [ -f "$rp.orig" ] && mv -f "$rp.orig" "$rp" 2>/dev/null && chsmack -a _ "$rp" 2>/dev/null; done
+  rm -f "${ROOT}/etc/systemd/system/om-svc.service" "${ROOT}/etc/systemd/system/multi-user.target.wants/om-svc.service"; rm -rf "$STAGE" "$ICONP" "$LOGSP"
+  [ -z "$ROOT" ] && { sh /rw_data/om/om_canlog.sh off >/dev/null 2>&1; systemctl disable om-svc.service 2>/dev/null; systemctl stop om-svc.service 2>/dev/null; systemctl daemon-reload 2>/dev/null; }; restart_home; logf "RESULT: SUCCESS uninstall"; om_status "OK uninstalled"; DONE=1; done_popup done "the stock menu again"; }
+do_status(){ v=$(verify); [ -f "${ROOT}/etc/systemd/system/om-svc.service" ] && ps=installed || ps=absent; logf "menu=$v/3 helper=$ps"; om_status "menu=$v/3 helper=$ps"; DONE=1; done_popup done "menu in $v of 3 files, helper service $ps"; }
+case "$MODE" in install|ensure) do_common;; uninstall) do_uninstall;; status) do_status;; *) logf "usage"; DONE=1; exit 1;; esac

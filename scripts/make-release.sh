@@ -29,7 +29,7 @@ install -m 644 "$SVC" "$OUT/usb/iap2/om-iap2-boot.service"
 install -m 755 "$D/scripts/capture-cluster.sh" "$OUT/usb/scripts/capture-cluster.sh"
 install -m 755 "$D/scripts/preflight.sh" "$OUT/usb/scripts/preflight.sh"
 install -m 755 "$D/install.sh" "$OUT/install.sh"
-for f in docs/INSTALL.md docs/SUPPORTED.md LICENSE NOTICE.md; do
+for f in docs/INSTALL.md docs/SUPPORTED.md AGENTS.md README.md LICENSE NOTICE.md; do
 	if [ -s "$D/$f" ]; then install -m 644 "$D/$f" "$OUT/$f"; else echo "warn: missing $D/$f"; fi
 done
 ( cd "$OUT" && find usb -type f | sort | xargs shasum -a 256 > SHA256SUMS )

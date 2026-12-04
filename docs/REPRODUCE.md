@@ -18,7 +18,7 @@ now-playing/phone metadata, occasional pops — see `README.md` / `docs/FINDINGS
 | Unit framework | `build/iap2-bridge/unit/libCarPlayAppFramework.so` | must be this unit's file; the shim is ABI-bound (reference sha `e3603e6b…`) |
 | Unit glibc 2.25 libs | `build/iap2-bridge/unitlibs/` | `libc.so.6 libdl.so.2 libpthread.so.0 libm.so.6 libgcc_s.so.1` |
 | Unit stock vbtd-51 | `build/iap2-bridge/vbtd51-stock` | reference sha `55e21d07…`; the patch checks it |
-| Upstream ioniq5-mods iap2-bridge share | external (e.g. `/tmp/mods/ioniq5-mods-share/iap2-bridge`) | base for `iap2bt` source/Cargo and **opus 1.6.1**; our modified template/source are already in this repo |
+| Upstream ioniq5-mods iap2-bridge share | vendored: `third_party/ioniq5-mods/iap2-bridge` | base for `iap2bt` source/Cargo and **opus 1.6.1** (GPL-3.0-or-later; `SHARE-NOTES.md`); the build scripts default to it; our modified template/source are in this repo |
 | USB stick | — | exFAT, with the SINON payload runtime (`sinon-busybox`) already used by the listener |
 
 The unit files are proprietary and **not** committed (see `.gitignore` / `NOTICE.md`). Pull them

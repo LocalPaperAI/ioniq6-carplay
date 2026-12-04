@@ -1,0 +1,105 @@
+#!/bin/bash
+# Desk test of the new plumbing, end to end, without a car:
+#   RX: real vbtd tap code (harness; vbtd's UIPC calls stubbed) -> FIFO -> iap2bt -> LIVI link layer
+#   TX: iap2bt -> tx FIFO -> the tap's real TX thread -> BrcmSpp_send (stub prints the bytes)
+#   D-Bus (mock vbtd): discovery, ListenSPP, SerialPort appearance - and SendData must stay unused
+# Run: test/e2e.sh <workdir>   (wraps itself in a private D-Bus session)
+set -u
+T=$(cd "$(dirname "$0")" && pwd); ROOT=$(dirname "$T")
+W=${1:?workdir}
+if [ -z "${E2E_INNER:-}" ]; then
+  E2E_INNER=1 exec dbus-run-session -- "$0" "$W"
+fi
+BIN=$ROOT/target/x86_64-unknown-linux-musl/release/iap2bt
+rm -rf "$W"; mkdir -p "$W"; mkfifo "$W/rx" "$W/tx"
+fail=0; ok(){ echo "PASS  $*"; }; bad(){ echo "FAIL  $*"; fail=1; }
+waitfor(){ for _ in $(seq 1 "$3"); do grep -qE "$2" "$1" 2>/dev/null && return 0; sleep 0.25; done; return 1; }
+
+# the real tap, with only its vbtd entry points swapped out
+python3 -I - "$ROOT/patch/cave.s" "$W/cave_test.s" "$W" <<'PY'
+import re, sys
+src, out, w = sys.argv[1:4]
+s = open(src).read()
+s = re.sub(r"^\s*\.set\s+(UIPC_\w+|SPP_SEND|CON_OF_UIPC|PTHREAD_CREATE|USLEEP|RESUME),.*$", "", s, flags=re.M)
+for k, v in (("UIPC_OPEN", "uipc_open_stub"), ("UIPC_READ", "uipc_read_stub"), ("UIPC_IOCTL", "uipc_ioctl_stub"),
+             ("SPP_SEND", "spp_send_stub"), ("CON_OF_UIPC", "con_of_uipc_stub"),
+             ("PTHREAD_CREATE", "pthread_create"), ("USLEEP", "usleep")):
+    s = re.sub(rf"\b{k}\b", v, s)
+s = s.replace("_start", "cave_entry")
+s = re.sub(r"resume:\n.*?jmp\s+RESUME", "resume:\n        ret", s, flags=re.S)
+for f in ("rx", "tx", "txlock"):
+    s = s.replace(f'"/run/iap2bt/{f}"', f'"{w}/{f}"')
+open(out, "w").write(s)
+PY
+gcc -O0 -o "$W/harness" "$T/harness.c" "$W/cave_test.s" -lpthread || { echo "harness build failed"; exit 1; }
+
+echo "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" > "$W/session.env"
+cat > "$W/bridge.conf" <<EOF
+bt_mac=02:00:00:00:00:7F
+ssid=Ioniq5-CarPlay
+passphrase=change-me-carplay
+fifo=$W/rx
+tx_fifo=$W/tx
+session_env=$W/session.env
+state_file=$W/state
+mfi_dev=/nonexistent
+airplay_ports=1
+wifi_iface=lo
+EOF
+python3 -I "$T/mock_vbtd.py" "$W/mock.log" 2>/dev/null & MOCK=$!
+sleep 1
+"$BIN" run "$W/bridge.conf" > "$W/bridge.log" 2>&1 & BR=$!
+trap 'kill $BR $MOCK $SERVE 2>/dev/null' EXIT
+
+waitfor "$W/state" waiting_for_phone 80 && ok "bridge found mock vbtd, listening" || bad "bridge never reached waiting_for_phone"
+[ "$(grep -c 'ListenSPP 00000000-DECA-FADE-DECA-DEAFDECACAFF iAP2' "$W/mock.log")" = 1 ] && ok "ListenSPP(CAFF) called exactly once" || bad "ListenSPP(CAFF) not called exactly once"
+grep -q "ListenSPP EC884348" "$W/mock.log" && ok "ListenSPP(CarPlay record) called" || bad "no ListenSPP for CarPlay record"
+
+"$W/harness" serve 11 60 > "$W/h_serve.out" & SERVE=$!      # vbtd opens the channel: RX_READY + TX thread
+waitfor "$W/h_serve.out" "ioctl\(ch=11, req=8" 20 && ok "open_kick: real open, then RX_READY (req 8)" || bad "open_kick did not request RX_READY"
+waitfor "$W/bridge.log" "TAP: channel 11 opened" 20 && ok "open marker reached the bridge (channel 11)" || bad "no open marker"
+waitfor "$W/bridge.log" "TAP: vbtd TX thread running" 20 && ok "TX thread started inside the tap" || bad "TX thread never reported"
+
+kill -USR1 $MOCK                                           # the phone's SerialPort object appears
+waitfor "$W/h_serve.out" "spp_send\(con=0, len=6\) ff550200ee10" 40 && ok "detect reached BrcmSpp_send via the TX thread (connection 0)" || bad "detect never reached BrcmSpp_send"
+waitfor "$W/bridge.log" "vbtd sent our first frame on channel 11" 20 && ok "TX confirmation marker reached the bridge" || bad "no TX confirmation marker"
+
+"$W/harness" event 5 "" 0 11 > /dev/null                    # TX flow event: marker only
+waitfor "$W/bridge.log" "TAP: UIPC event 5 on channel 11" 20 && ok "event 5 -> marker only" || bad "no event-5 marker"
+
+"$W/harness" ready 11 ff550200ee10 > "$W/h_ready.out"       # phone's detect, delivered as data-ready
+grep -q "read(ch=11, len=1024) -> 6" "$W/h_ready.out" && grep -q "ioctl(ch=11, req=8" "$W/h_ready.out" \
+  && ok "event 4: drained via UIPC_Read and re-armed" || bad "event 4 drain/re-arm wrong: $(tr '\n' ' ' < "$W/h_ready.out")"
+waitfor "$W/bridge.log" "RX ch=11 ls=0x000b ev=3 len=6 ff550200ee10" 20 && ok "drained bytes reached the bridge exactly" || bad "drained bytes not seen"
+waitfor "$W/h_serve.out" "spp_send\(con=0, len=29\) ff5a001d80" 40 && ok "link layer's SYN went out through BrcmSpp_send" || bad "no SYN at BrcmSpp_send"
+
+"$W/harness" event 3 deadbeef 4 0x000b > /dev/null         # inline data path, payload behind offset 4
+waitfor "$W/bridge.log" "RX ch=11 ls=0x000b ev=3 len=4 deadbeef" 20 && ok "inline event-3 data (offset 4) parsed exactly" || bad "inline event-3 data not parsed"
+grep -q "SendData" "$W/mock.log" && bad "D-Bus SendData was used" || ok "D-Bus SendData not used"
+# SYN params: version 1, outstanding 4, max packet 0x0400, retransmit 0x0bb8 ms, ack 0x0064, retries 0x0a
+grep -qE "spp_send\(con=0, len=29\) ff5a001d80[0-9a-f]{8}010404000bb800640a02" "$W/h_serve.out" \
+  && ok "SYN advertises max packet 1024, retransmit 3000 ms x 10" || bad "SYN link parameters wrong: $(grep -m1 'len=29' "$W/h_serve.out")"
+
+# nobody answers the SYN -> the link dies (10 s) while the SerialPort still exists -> gated resync
+waitfor "$W/bridge.log" "iAP2 session #1 ended" 80 && ok "session #1 ended (no SYN answer)" || bad "session #1 never ended"
+waitfor "$W/bridge.log" "starting iAP2 session #2 \(resync 1/5 after the link ended\) - gated" 20 \
+  && ok "gated resync session #2 started" || bad "no gated resync session"
+waitfor "$W/h_serve.out" "^spp_send\(con=0, len=6\) ff550200ee10" 20
+[ "$(grep -c '^spp_send(con=0, len=6) ff550200ee10' "$W/h_serve.out")" -ge 2 ] && ok "resync session sent a new detect marker" || bad "resync sent no detect marker"
+"$W/harness" ready 11 deadbeefcafe > /dev/null              # mid-stream bytes from the old link
+waitfor "$W/bridge.log" "resync: dropping mid-stream data" 20 && ok "mid-stream data dropped while gated" || bad "mid-stream data not dropped"
+"$W/harness" ready 11 0102ff550200ee10 > /dev/null          # the phone's detect, after 2 stray bytes
+waitfor "$W/bridge.log" "resync: the phone's detect marker arrived after 6 dropped bytes" 20 \
+  && ok "gate opens on the phone's detect marker" || bad "gate did not open"
+waitfor "$W/bridge.log" "\[link\] DetectIap2Support -> Negotiate" 20 && ok "resynced link moved on to Negotiate" || bad "resynced link stuck in detect"
+"$W/harness" open 11 > /dev/null                            # vbtd opens the channel again: new connection
+waitfor "$W/bridge.log" "new connection while session #2 runs - closing it" 20 && ok "open marker closes a session that carried data" || bad "session with data not closed on a new connection"
+kill -USR1 $MOCK                                           # race seen on the car (run 6): SerialPort first,
+waitfor "$W/bridge.log" "starting iAP2 session #3 \(new SerialPort" 20  # then vbtd's open marker
+"$W/harness" open 11 > /dev/null
+waitfor "$W/bridge.log" "channel opened for session #3 \(no data yet\) - keeping it" 20 \
+  && ok "open marker keeps a fresh session that has no data yet" || bad "fresh session closed by its own open marker"
+
+echo "----- h_serve.out -----"; cat "$W/h_serve.out"
+echo "----- bridge.log (tail) -----"; grep -vE 'config: Conf' "$W/bridge.log" | tail -16
+exit $fail

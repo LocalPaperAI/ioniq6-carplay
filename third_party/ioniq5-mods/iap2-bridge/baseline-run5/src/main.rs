@@ -1,0 +1,614 @@
+//! iap2bt - accessory side of wireless CarPlay's Bluetooth bootstrap for the Gen5W_L head unit.
+//!
+//!   iap2bt run       <conf>   the bridge (listens, runs iAP2 sessions until killed)
+//!   iap2bt mfi-test  <conf>   read-only auth-chip probe
+//!   iap2bt info-test <conf>   ask the car's CarPlay receiver for its identity (GET /info)
+//!   iap2bt dbus-test <conf>   list vbtd's D-Bus objects and SerialPort attributes, change nothing
+//!   iap2bt dhcpd     <conf>   DHCP server on the config's wifi_iface (the head unit has none)
+//!
+//! Data path: phone -RFCOMM-> vbtd (patched to tee every received buffer into a FIFO) -> here ->
+//! LIVI's iAP2 link + accessory state machine -> replies via vbtd's D-Bus SerialPort.SendData.
+//! Everything is logged to stdout with a monotonic timestamp; the car script captures it.
+
+mod conf;
+mod dhcpd;
+mod fifo;
+mod mdns;
+mod mfi;
+mod receiver;
+mod vbtd;
+
+use std::sync::{LazyLock, OnceLock};
+use std::time::{Duration, Instant};
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf};
+use tokio::sync::{mpsc, watch};
+use zbus::Connection;
+
+use iap2_link::LinkConfig;
+use iap2_mfi::{AuthCoprocessor, NoCoprocessor};
+use livi_helper_stack::bringup::{BringupEvent, CpConfig, run_accessory};
+use livi_helper_stack::driver::spawn_link_stream;
+use livi_helper_stack::ident::{Identity, Transport};
+use livi_helper_stack::mfi_async::SharedCoprocessor;
+use livi_helper_stack::vehicle::{Fuels, Plugs, VehicleFeed};
+use livi_wifi::{Channel, OnAir, Security};
+
+static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+static CONF: OnceLock<conf::Conf> = OnceLock::new();
+
+#[macro_export]
+macro_rules! log {
+    ($($a:tt)*) => {
+        println!("[{:9.3}] {}", $crate::START.elapsed().as_secs_f64(), format!($($a)*))
+    };
+}
+
+fn hex(d: &[u8], max: usize) -> String {
+    let s: String = d.iter().take(max).map(|b| format!("{b:02x}")).collect();
+    if d.len() > max { format!("{s}..") } else { s }
+}
+
+/// Milestones, one per line, for the car script's summary.
+fn state(stage: &str) {
+    let Some(c) = CONF.get() else { return };
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&c.state_file) {
+        let _ = writeln!(f, "{:.1} {stage}", START.elapsed().as_secs_f64());
+    }
+}
+
+fn tool(name: &str) -> String {
+    ["/usr/sbin", "/sbin", "/usr/bin", "/bin"]
+        .iter()
+        .map(|d| format!("{d}/{name}"))
+        .find(|p| std::path::Path::new(p).exists())
+        .unwrap_or_else(|| name.to_string())
+}
+
+/// What the access point is really doing: wpa_supplicant's status, else `iw dev <if> info` (ssid +
+/// channel), else the configured values if iw is missing and the interface is up. LIVI's bring-up
+/// waits until this reports our SSID.
+fn ap_on_air() -> Option<OnAir> {
+    let c = CONF.get()?;
+    // wpa_supplicant's own view first: this bcmdhd never prints a channel for an AP in `iw`
+    // (run 4), and the AP is a wpa_supplicant mode=2 network - "mode=AP" + "wpa_state=COMPLETED"
+    let st = std::process::Command::new(tool("wpa_cli"))
+        .args(["-p", "/var/run/wpa_supplicant", "-i", &c.wifi_iface, "status"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default();
+    let kv = |k: &str| st.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=').map(str::to_string));
+    if kv("mode").as_deref() == Some("AP") && kv("wpa_state").as_deref() == Some("COMPLETED") {
+        let freq: u32 = kv("freq").and_then(|f| f.parse().ok()).unwrap_or(0);
+        let ch = match freq {
+            2484 => 14,
+            2412..=2472 => (freq - 2407) / 5,
+            5000..=5900 => (freq - 5000) / 5,
+            _ => c.channel,
+        };
+        if let Some(ssid) = kv("ssid") {
+            return Some(OnAir { ssid, channel: Channel::of_number(ch), security: Security::Wpa2 });
+        }
+    }
+    let out = std::process::Command::new(tool("iw"))
+        .args(["dev", &c.wifi_iface, "info"])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default();
+    let field = |k: &str| {
+        out.lines().find_map(|l| l.trim().strip_prefix(k).map(|v| v.trim().to_string()))
+    };
+    // an AP that is really beaconing reports its channel; `ssid` alone can be stale (run 3: a killed
+    // AP's SSID lingered with no channel line, and the phone was sent that dead network)
+    if let Some(ssid) = field("ssid ") {
+        let ch: u32 = field("channel ").and_then(|v| v.split_whitespace().next()?.parse().ok())?;
+        return Some(OnAir { ssid, channel: Channel::of_number(ch), security: Security::Wpa2 });
+    }
+    if !out.trim().is_empty() {
+        return None; // iw answered: interface known, not an AP on air
+    }
+    let up = std::fs::read_to_string(format!("/sys/class/net/{}/operstate", c.wifi_iface))
+        .is_ok_and(|s| s.trim() == "up");
+    up.then(|| OnAir {
+        ssid: c.ssid.clone(),
+        channel: Channel::of_number(c.channel),
+        security: Security::Wpa2,
+    })
+}
+
+fn identity(c: &conf::Conf) -> Identity {
+    Identity {
+        name: c.name.clone(),
+        ssid: c.ssid.clone(),
+        bt_mac: c.bt_mac,
+        fuels: Fuels { electric: true, ..Default::default() },
+        plugs: Plugs::default(),
+        theme: None,
+    }
+}
+
+fn cp_config(c: &conf::Conf) -> CpConfig {
+    CpConfig {
+        wifi_iface: c.wifi_iface.clone(),
+        ssid: c.ssid.clone(),
+        passphrase: c.passphrase.clone(),
+        channel: Channel::of_number(c.channel),
+        airplay_port: c.airplay_ports.first().copied().unwrap_or(7000),
+        source_version: c.source_version.clone(),
+        public_key: c.public_key.clone(),
+        transport: Transport::Wireless,
+        av_iface: None,
+        av_address: None,
+        av_iface_late: None,
+        available_current_ma: 0,
+        device_id: c.device_id.clone(),
+        ap_mac: None,
+        ap_on_air: Some(ap_on_air),
+        on_cable: None,
+        start_again: None,
+        theme: None,
+    }
+}
+
+fn open_mfi(c: &conf::Conf) -> Box<dyn AuthCoprocessor + Send> {
+    match mfi::FixedCp::open(&c.mfi_dev, c.mfi_addr) {
+        Ok((mut cp, how)) => {
+            log!("MFi {} @0x{:02x} opened via {how}", c.mfi_dev, c.mfi_addr);
+            match cp.selftest() {
+                Ok(s) => {
+                    log!("MFi self-test OK: {s}");
+                    state("mfi_ok");
+                }
+                Err(e) => {
+                    log!("MFi self-test FAILED: {e}");
+                    state("mfi_fail");
+                }
+            }
+            Box::new(cp)
+        }
+        Err(e) => {
+            log!("MFi open FAILED: {e} - continuing without a coprocessor (auth will fail)");
+            state("mfi_fail");
+            Box::new(NoCoprocessor)
+        }
+    }
+}
+
+async fn bus(c: &conf::Conf) -> Option<Connection> {
+    let addr = vbtd::session_address(&c.session_env);
+    log!("session bus address: {addr:?} (from {})", c.session_env);
+    let addr = addr?;
+    for i in 0..30 {
+        match vbtd::connect(&addr).await {
+            Ok(conn) => {
+                log!("connected to session bus as {:?}", conn.unique_name());
+                return Some(conn);
+            }
+            Err(e) => {
+                log!("bus connect attempt {i}: {e}");
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }
+    }
+    None
+}
+
+async fn dump_objects(conn: &Connection, objs: &[vbtd::Obj]) {
+    for o in objs {
+        log!("  obj {} {} [{}] methods: {}", o.bus, o.path, o.iface, o.methods.join(","));
+        if o.has("SendData") || o.has("ConnectSPP") {
+            for a in ["getLocalUUIDAttribute", "getRemoteUUIDAttribute", "getDeviceAttribute",
+                      "getStatusAttribute", "getServiceNameAttribute", "getInterfaceNameAttribute",
+                      "getAddressAttribute", "getNameAttribute", "getConnectedAttribute"] {
+                if o.has(a) {
+                    log!("      {a} = {:?}", vbtd::attr(conn, o, a).await);
+                }
+            }
+        }
+    }
+}
+
+async fn wait_for_adapter(conn: &Connection) -> Vec<vbtd::Obj> {
+    let deadline = Instant::now() + Duration::from_secs(180);
+    let mut last = usize::MAX;
+    loop {
+        let pid = vbtd::vbtd_pid();
+        let objs = match pid {
+            Some(p) => vbtd::discover(conn, p).await,
+            None => Vec::new(),
+        };
+        if objs.len() != last {
+            log!("vbtd pid {pid:?}: {} D-Bus objects", objs.len());
+            last = objs.len();
+        }
+        if objs.iter().any(|o| o.has("ListenSPP")) || Instant::now() > deadline {
+            return objs;
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+}
+
+async fn serial_ports(conn: &Connection) -> Vec<String> {
+    let Some(pid) = vbtd::vbtd_pid() else { return Vec::new() };
+    vbtd::discover(conn, pid)
+        .await
+        .into_iter()
+        .filter(|o| o.has("SendData"))
+        .map(|o| o.path)
+        .collect()
+}
+
+/// Our replies go to the TX thread the vbtd patch starts (D-Bus SerialPort.SendData is useless in
+/// this build: it hands VBTSppManager an empty address, so every send ends in "Not connected"). Fixed
+/// 1028-byte FIFO frames - u16 UIPC channel, u16 length, up to 1024 payload bytes - so each atomic
+/// write is exactly one frame for the reader. The write end stays open for the whole session.
+async fn tx_pump(mut rd: ReadHalf<DuplexStream>, mut chan: watch::Receiver<Option<u16>>, path: String) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut fifo: Option<std::fs::File> = None;
+    let mut buf = vec![0u8; 8192];
+    loop {
+        let n = match rd.read(&mut buf).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => n,
+        };
+        let data = buf[..n].to_vec();
+        log!("TX len={n} {}", hex(&data, 48));
+        let ch = match tokio::time::timeout(Duration::from_secs(3), chan.wait_for(Option::is_some)).await {
+            Ok(Ok(v)) => v.unwrap_or(0),
+            _ => {
+                log!("TX: no UIPC channel known yet - DROPPED {n} bytes");
+                state("tx_fail");
+                continue;
+            }
+        };
+        for chunk in data.chunks(1024) {
+            let mut frame = [0u8; 1028];
+            frame[..2].copy_from_slice(&ch.to_le_bytes());
+            frame[2..4].copy_from_slice(&(chunk.len() as u16).to_le_bytes());
+            frame[4..4 + chunk.len()].copy_from_slice(chunk);
+            let mut ok = false;
+            for attempt in 0..50 {
+                if fifo.is_none() {
+                    match std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&path) {
+                        Ok(f) => fifo = Some(f),
+                        Err(e) => {
+                            if attempt == 0 {
+                                log!("TX: open {path}: {e} (is the vbtd TX thread reading?)");
+                            }
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                            continue;
+                        }
+                    }
+                }
+                match fifo.as_mut().map(|f| f.write(&frame)) {
+                    Some(Ok(1028)) => {
+                        ok = true;
+                        break;
+                    }
+                    Some(Err(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        tokio::time::sleep(Duration::from_millis(20)).await
+                    }
+                    other => {
+                        log!("TX: FIFO write failed: {other:?}");
+                        fifo = None;
+                    }
+                }
+            }
+            if !ok {
+                log!("TX: DROPPED {} bytes", chunk.len());
+                state("tx_fail");
+            }
+        }
+    }
+}
+
+fn event_stage(ev: &BringupEvent) -> Option<&'static str> {
+    Some(match ev {
+        BringupEvent::Identified => "identified",
+        BringupEvent::Authenticated => "authenticated",
+        BringupEvent::Subscribed => "subscribed",
+        BringupEvent::WifiConfigSent => "wifi_config_sent",
+        BringupEvent::CarPlayStartSent { .. } => "carplay_start_sent",
+        BringupEvent::Failed(_) => "session_failed",
+        BringupEvent::Closed => "session_closed",
+        BringupEvent::Incoming { .. } => return None,
+    })
+}
+
+fn iface_ipv4(iface: &str) -> Option<std::net::Ipv4Addr> {
+    let out = std::process::Command::new(tool("ip")).args(["-4", "-o", "addr", "show", "dev", iface]).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let mut it = text.split_whitespace();
+    it.find(|t| *t == "inet")?;
+    it.next()?.split('/').next()?.parse().ok()
+}
+
+/// Fill CarPlayStartSession's receiver fields from the car's own receiver: its Bonjour TXT first
+/// (this libAirPlay refuses GET /info when idle), then GET /info. Logs only when the outcome
+/// changes. True once deviceid and pk are known.
+async fn fill_receiver(cp: &mut CpConfig, ports: &[u32], iface: &str, last: &mut String) -> bool {
+    let ip = iface_ipv4(iface);
+    let m = tokio::task::spawn_blocking(move || mdns::query(ip)).await.unwrap_or_else(|e| Err(e.to_string()));
+    let (summary, ok) = match m {
+        Ok(f) => {
+            let s = format!("mDNS _airplay._tcp: instance={:?} port={:?} deviceid={:?} srcvers={:?} pk={:?} txt={:?}",
+                            f.instance, f.port, f.device_id, f.source_version, f.public_key, f.txt);
+            if let Some(p) = f.port {
+                cp.airplay_port = p as u32;
+            }
+            if cp.device_id.is_none() {
+                cp.device_id = f.device_id.clone();
+            }
+            if cp.public_key.is_empty() {
+                cp.public_key = f.public_key.clone().unwrap_or_default();
+            }
+            if let Some(v) = f.source_version {
+                cp.source_version = v;
+            }
+            (s, f.device_id.is_some() && f.public_key.is_some())
+        }
+        Err(me) => match receiver::fetch(ports).await {
+            Ok(info) => {
+                cp.airplay_port = info.port;
+                if cp.device_id.is_none() {
+                    cp.device_id = info.device_id.clone();
+                }
+                if cp.public_key.is_empty() {
+                    cp.public_key = info.public_key.clone().unwrap_or_default();
+                }
+                if let Some(v) = &info.source_version {
+                    cp.source_version = v.clone();
+                }
+                (format!("receiver /info: {info:?} (mDNS: {me})"), info.device_id.is_some() && info.public_key.is_some())
+            }
+            Err(ie) => (format!("receiver identity not available yet - mDNS: {me}; /info: {ie}"), false),
+        },
+    };
+    if summary != *last {
+        log!("{summary}");
+        *last = summary;
+    }
+    if ok {
+        state("receiver_info_ok");
+    }
+    ok
+}
+
+async fn run(c: conf::Conf) {
+    state("start");
+    let auth = SharedCoprocessor::new(open_mfi(&c));
+
+    // the receiver may still be (re)starting; LIVI's default source version stands in until it answers
+    let mut cp = cp_config(&c);
+    if cp.source_version.is_empty() {
+        cp.source_version = "320.17".to_string();
+    }
+    // one try now; the main loop keeps retrying without holding up advertising
+    let mut last_rx_err = String::new();
+    let mut have_receiver = fill_receiver(&mut cp, &c.airplay_ports, &c.wifi_iface, &mut last_rx_err).await;
+    if !have_receiver {
+        state("receiver_info_pending");
+    }
+    log!("CarPlayStartSession will say: port={} device_id={:?} pk_len={} srcvers={}",
+         cp.airplay_port, cp.device_id, cp.public_key.len(), cp.source_version);
+    let id = identity(&c);
+    log!("identity: name={:?} bt_mac={} (from {}) ssid={:?}", id.name, hex(&id.bt_mac, 6),
+         c.bt_mac_source, id.ssid);
+    if id.bt_mac == [0; 6] {
+        state("bt_mac_missing");
+    }
+
+    let Some(conn) = bus(&c).await else {
+        log!("FATAL: no session bus");
+        state("bus_fail");
+        return;
+    };
+    let objs = wait_for_adapter(&conn).await;
+    dump_objects(&conn, &objs).await;
+    let adapters: Vec<_> = objs.iter().filter(|o| o.has("ListenSPP")).cloned().collect();
+    if adapters.is_empty() {
+        log!("FATAL: no vbtd object offers ListenSPP");
+        state("no_adapter");
+        return;
+    }
+    state("adapter_found");
+    for (uuid, name) in &c.listen {
+        for a in &adapters {
+            for attempt in 0..3 {
+                let r = vbtd::call_i32(&conn, a, "ListenSPP", &(uuid.as_str(), name.as_str())).await;
+                log!("ListenSPP({uuid}, {name}) on {} attempt {attempt}: {r:?}", a.path);
+                if r == Ok(0) {
+                    state(&format!("listen_ok {name}"));
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(6)).await; // vbtd debounces for 5 s
+            }
+        }
+    }
+
+    let (rec_tx, mut rec_rx) = mpsc::unbounded_channel();
+    if let Err(e) = fifo::spawn(&c.fifo, rec_tx) {
+        log!("FATAL: open {}: {e}", c.fifo);
+        state("fifo_fail");
+        return;
+    }
+    log!("reading {} - waiting for the iPhone", c.fifo);
+    state("waiting_for_phone");
+
+    let (ev_tx, mut ev_rx) = mpsc::channel::<BringupEvent>(64);
+    let (end_tx, mut end_rx) = mpsc::unbounded_channel::<()>();
+    // (uipc channel once data has shown it, input end of the link)
+    let mut session: Option<(Option<u8>, WriteHalf<DuplexStream>)> = None;
+    // UIPC channel of the current connection, from the tap's open marker (or the first data)
+    let (chan_tx, chan_rx) = watch::channel::<Option<u16>>(None);
+    let mut tx_confirmed = false;
+    let mut connect_tick = tokio::time::interval(Duration::from_secs(30));
+    connect_tick.tick().await;
+    // LIVI's link opens by sending the iAP2 detect marker itself, so a session must start when vbtd
+    // reports a new SPP connection, not only once the phone has sent something.
+    let mut ports_tick = tokio::time::interval(Duration::from_millis(1500));
+    let mut receiver_tick = tokio::time::interval(Duration::from_secs(10));
+    let mut known_ports = serial_ports(&conn).await;
+    log!("SerialPort objects present at start (ignored): {known_ports:?}");
+    let start = |why: &str, cp: &CpConfig| -> WriteHalf<DuplexStream> {
+        log!("starting iAP2 session ({why})");
+        state("session_start");
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        let (rd, wr) = tokio::io::split(ours);
+        let link = LinkConfig { max_outstanding: 4, control_version: 2, ..Default::default() };
+        let (channel, mut art_rx) = spawn_link_stream(theirs, link, false);
+        tokio::spawn(async move { while art_rx.recv().await.is_some() {} });
+        tokio::spawn(tx_pump(rd, chan_rx.clone(), c.tx_fifo.clone()));
+        let (auth, id, cp, ev_tx, end_tx) =
+            (auth.clone(), id.clone(), cp.clone(), ev_tx.clone(), end_tx.clone());
+        tokio::spawn(async move {
+            run_accessory(channel, auth, id, cp, ev_tx, VehicleFeed::quiet()).await;
+            let _ = end_tx.send(());
+        });
+        wr
+    };
+
+    loop {
+        tokio::select! {
+            Some(rec) = rec_rx.recv() => {
+                if rec.event != 3 {
+                    // markers from the vbtd tap: 0xF0 = channel opened + RX-ready sent (offset field
+                    // = ioctl result), 4 = RX_DATA_READY notification, anything else = other UIPC event
+                    match rec.event {
+                        0xF0 => {
+                            log!("TAP: channel {} opened, RX_READY requested (ioctl result {})",
+                                 rec.layer_specific, rec.offset);
+                            let _ = chan_tx.send(Some(rec.layer_specific));
+                        }
+                        0xF1 => {
+                            if !tx_confirmed {
+                                log!("TAP: vbtd sent our first frame on channel {} (BrcmSpp_send result {})",
+                                     rec.layer_specific, rec.offset);
+                                tx_confirmed = true;
+                                state("tx_sent");
+                            }
+                            continue;
+                        }
+                        0xF2 => log!("TAP: vbtd TX thread running"),
+                        4 => log!("TAP: RX_DATA_READY on channel {}", rec.layer_specific),
+                        e => log!("TAP: UIPC event {e} on channel {}", rec.layer_specific),
+                    }
+                    state(&format!("tap_event {}", rec.event));
+                    continue;
+                }
+                log!("RX ch={} ls=0x{:04x} ev={} len={} {}", rec.channel, rec.layer_specific,
+                     rec.event, rec.data.len(), hex(&rec.data, 48));
+                if chan_rx.borrow().is_none() {
+                    let _ = chan_tx.send(Some(rec.layer_specific));
+                }
+                if session.is_none() {
+                    state("bt_data");
+                    session = Some((Some(rec.channel), start(&format!("data on uipc channel {}", rec.channel), &cp)));
+                }
+                if let Some((ch, wr)) = session.as_mut() {
+                    let ch = *ch.get_or_insert(rec.channel);
+                    if rec.channel == ch {
+                        if let Err(e) = wr.write_all(&rec.data).await {
+                            log!("link input closed: {e}");
+                        }
+                    } else {
+                        log!("(data on uipc channel {} ignored; session is on {ch})", rec.channel);
+                    }
+                }
+            }
+            _ = receiver_tick.tick(), if !have_receiver => {
+                have_receiver = fill_receiver(&mut cp, &c.airplay_ports, &c.wifi_iface, &mut last_rx_err).await;
+            }
+            _ = ports_tick.tick(), if session.is_none() => {
+                let now = serial_ports(&conn).await;
+                let fresh: Vec<_> = now.iter().filter(|p| !known_ports.contains(p)).cloned().collect();
+                if !fresh.is_empty() {
+                    log!("new SPP connection object(s): {fresh:?}");
+                    state("spp_connected");
+                    session = Some((None, start(&format!("new SerialPort {fresh:?}"), &cp)));
+                }
+                known_ports = now;
+            }
+            Some(ev) = ev_rx.recv() => {
+                match &ev {
+                    BringupEvent::Incoming { msg_id, frame } =>
+                        log!("iAP2 <- 0x{msg_id:04X} ({} bytes)", frame.len()),
+                    other => log!("BRINGUP: {other:?}"),
+                }
+                if let Some(s) = event_stage(&ev) {
+                    state(s);
+                }
+            }
+            Some(()) = end_rx.recv() => {
+                log!("iAP2 session ended; ready for a new connection");
+                session = None;
+            }
+            _ = connect_tick.tick(), if session.is_none() && c.connect_out => {
+                let Some(pid) = vbtd::vbtd_pid() else { continue };
+                for d in vbtd::discover(&conn, pid).await.iter().filter(|o| o.has("ConnectSPP")) {
+                    let r = vbtd::call_i32(&conn, d, "ConnectSPP", &(c.phone_uuid.as_str(), "iAP2")).await;
+                    log!("ConnectSPP({}) on {}: {r:?}", c.phone_uuid, d.path);
+                }
+            }
+        }
+    }
+}
+
+#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
+async fn main() {
+    LazyLock::force(&START);
+    let args: Vec<String> = std::env::args().collect();
+    let mode = args.get(1).map(String::as_str).unwrap_or("run");
+    let path = args.get(2).map(String::as_str).unwrap_or("/rw_data/om/b/iap2bt.conf");
+    log!("iap2bt {} mode={mode} conf={path} pid={} uid={} smack={:?}", env!("CARGO_PKG_VERSION"),
+         std::process::id(), unsafe { libc::getuid() },
+         std::fs::read_to_string("/proc/self/attr/current").ok().map(|s| s.trim().to_string()));
+    let c = match conf::Conf::load(path) {
+        Ok(c) => c,
+        Err(e) => {
+            log!("FATAL: config: {e}");
+            std::process::exit(2);
+        }
+    };
+    log!("config: {c:?}");
+    let _ = CONF.set(c.clone());
+
+    match mode {
+        "run" => run(c).await,
+        "mfi-test" => drop(open_mfi(&c)),
+        "dhcpd" => {
+            // the interface's own address: `ip -4 -o addr show dev <if>` -> "... inet 10.42.0.1/24 ..."
+            let out = std::process::Command::new(tool("ip"))
+                .args(["-4", "-o", "addr", "show", "dev", &c.wifi_iface])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .unwrap_or_default();
+            let cidr = out.split_whitespace().skip_while(|t| *t != "inet").nth(1).unwrap_or("");
+            let parsed = cidr.split_once('/').and_then(|(a, p)| Some((a.parse().ok()?, p.parse().ok()?)));
+            let Some((addr, prefix)) = parsed else {
+                log!("FATAL: dhcpd: no IPv4 address on {}", c.wifi_iface);
+                std::process::exit(2);
+            };
+            if let Err(e) = dhcpd::serve(&c.wifi_iface, addr, prefix) {
+                log!("FATAL: dhcpd: {e}");
+                std::process::exit(2);
+            }
+        }
+        "info-test" => match receiver::fetch(&c.airplay_ports).await {
+            Ok(i) => log!("receiver /info: {i:?}"),
+            Err(e) => log!("receiver /info FAILED: {e}"),
+        },
+        "dbus-test" => {
+            let Some(conn) = bus(&c).await else { return };
+            let pid = vbtd::vbtd_pid();
+            log!("vbtd pid {pid:?}");
+            if let Some(p) = pid {
+                dump_objects(&conn, &vbtd::discover(&conn, p).await).await;
+            }
+        }
+        other => log!("unknown mode {other}"),
+    }
+}

@@ -6,7 +6,7 @@
 # switches it to crt1.o and the result runs (verified in QEMU: banner prints, config error as expected).
 set -eu
 D=$(cd "$(dirname "$0")" && pwd)
-SHARE=${SHARE:-/tmp/mods/ioniq5-mods-share/iap2-bridge}
+SHARE=${SHARE:-$D/../../third_party/ioniq5-mods/iap2-bridge}
 T=${TOOLCHAIN:-$HOME/.rustup/toolchains/stable-aarch64-apple-darwin}
 PATH="$T/bin:$PATH" CARGO_HOME="$HOME/.cargo" \
 RUSTFLAGS="-C linker=$D/zig-ld.sh -C link-self-contained=yes -C relocation-model=static -C target-feature=+crt-static -C link-arg=-static" \

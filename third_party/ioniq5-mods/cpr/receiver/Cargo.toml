@@ -1,0 +1,30 @@
+# cpr - a standalone wireless CarPlay receiver for the Ioniq 5 head unit (Gen5W_L), for testing next to
+# (instead of) the car's own AppProjection: LIVI's CarPlay receiver (livi-cp) with media that fits this
+# unit - the screen through the unit's own Intel decoder/sink (gst-launch mfxdecode ! mfxsink), audio
+# through GStreamer RTP depayloaders into the car's ALSA mixer, touches from the touchscreen's evdev.
+#
+# Built on LIVI (GPL-3.0-or-later). Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI).
+
+[package]
+name = "cpr"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+livi-cp = { git = "https://github.com/f-io/LIVI", rev = "a8eba1d94744a70e6b3a9587a4735382a3824611", default-features = false }
+livi-crypto = { git = "https://github.com/f-io/LIVI", rev = "a8eba1d94744a70e6b3a9587a4735382a3824611" }
+iap2-mfi = { git = "https://github.com/f-io/LIVI", rev = "a8eba1d94744a70e6b3a9587a4735382a3824611" }
+livi-helper-stack = { git = "https://github.com/f-io/LIVI", rev = "a8eba1d94744a70e6b3a9587a4735382a3824611", default-features = false }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "time", "sync", "io-util", "net", "process", "fs", "signal"] }
+serde_json = "1"
+base64 = "0.22"
+libc = "0.2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

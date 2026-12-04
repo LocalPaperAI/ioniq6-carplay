@@ -7,7 +7,7 @@
 # Inputs: vbtd51-stock (the unit's own vbtd-51), cave.s, mkpatch_mac.py, the share's template.
 set -eu
 D=$(cd "$(dirname "$0")" && pwd)
-SHARE=${SHARE:-/tmp/mods/ioniq5-mods-share/iap2-bridge}
+SHARE=${SHARE:-$D/../../third_party/ioniq5-mods/iap2-bridge}
 # the repo carries the modified orchestration template; the share is only needed for iap2bt
 TPL=${TPL:-$D/../../templates/iap2_bridge.sh.in}
 B=$D/bundle

@@ -4,7 +4,10 @@
   (`livi-helper-stack`, `iap2-link`, `iap2-csm`, `iap2-mfi`, `livi-wifi`).
 - **ioniq5-mods iap2-bridge share** — upstream base for the orchestration script, the patched `vbtd`
   approach, the `cpaac` shim concept and the Owner-menu deploy; `templates/iap2_bridge.sh.in` and
-  `vendor/cpaac.c` are modified copies from it.
+  `vendor/cpaac.c` are modified copies from it. The cleaned source copy (2026-12-01,
+  GPL-3.0-or-later) is vendored at `third_party/ioniq5-mods/` with its `SHARE-NOTES.md`.
+  The car firmware inputs it expects (`firmware-inputs/`) are Hyundai/LG files and are **not**
+  included; collect them from your own unit (`build/iap2-bridge/collect_from_unit.sh`).
 - **Apple CarPlay / AirPlay frameworks** referenced in the documentation are the car's own vendor
   files; they are not redistributed in this repository.
 

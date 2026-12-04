@@ -17,3 +17,11 @@ build/iap2-bridge/out/cpaac.inc
 build/iap2-bridge/out/vbtd_patch.inc
 build/iap2-bridge/out/vbtd-51.patched
 build/iap2-bridge/unit/
+
+# vendored ioniq5-mods share: car firmware and build outputs are never committed
+third_party/ioniq5-mods/firmware-inputs/
+third_party/ioniq5-mods/**/target/
+third_party/ioniq5-mods/**/out/
+third_party/ioniq5-mods/owner-menu/dropbearmulti
+third_party/ioniq5-mods/owner-menu/trip*/*
+!third_party/ioniq5-mods/owner-menu/trip-cpr/RUN-SHEET.md

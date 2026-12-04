@@ -1,0 +1,55 @@
+# AGENTS.md — end-to-end install for the user
+
+This repository installs **wireless CarPlay** on a rooted/jaibroken Hyundai/Kia **Gen5W_L**
+(Linux, 260128). You (the agent) do the host-side work and the analysis; the user does the
+physical steps (plug the stick, start the car, pair the phone, drive). Never claim a car step was
+done unless the logs on the stick say so.
+
+## Hard rules
+
+- The proprietary Hyundai/LG files are **not** in this repo and must never be added or
+  redistributed: `libCarPlayAppFramework.so`, `vbtd-51`, the glibc 2.25 libs, any firmware
+  input. Collect them from the user's own unit with `build/iap2-bridge/collect_from_unit.sh`.
+- Never commit/share `AP.txt` or the car's AP PSK, the user's logs/diagnostics, or the unit's
+  firmware inputs. `third_party/ioniq5-mods/` is GPL-3.0-or-later (see its `SHARE-NOTES.md`);
+  keep the attribution in `NOTICE.md`.
+- Do not write to the user's USB stick, car, or head unit without the user's explicit approval.
+  The first car test must be non-destructive; keep the pinhole/rollback at hand.
+
+## Gates (stop if any fails)
+
+1. Unit: Linux Gen5W_L, **260128** build; the preflight hashes `55e21d07…` (`vbtd-51`) and
+   `e3603e6b…` (`libCarPlayAppFramework.so`), and a Broadcom Wi-Fi radio (SDIO).
+   Android-based Gen5W variants and units with no Wi-Fi radio (some EV6; no `wlan0`, empty
+   `/sys/bus/sdio/devices`) are **not supported**: wired CarPlay only.
+2. The user's jailbreak stick has `sinon-busybox`; the unit is rooted; `/rw_data` is writable.
+3. Host: macOS with `zig`, `llvm` and `rustup` (x86_64-unknown-linux-musl) plus `python3` for
+   the build; `shasum`, `cmp`, `cp`. (Or a bundle already built from these sources.)
+
+## Procedure
+
+1. Read `docs/INSTALL.md`, `docs/REPRODUCE.md`, `docs/SUPPORTED.md`; confirm the gates above.
+2. Collect the unit inputs over SSH (ask the user for access):
+   `HOST=sinon@<unit> PORT=2222 build/iap2-bridge/collect_from_unit.sh`.
+   Verify the shas against `docs/REPRODUCE.md`.
+3. Build, using the vendored upstream (defaults point at `third_party/ioniq5-mods/`):
+   `build/iap2-bridge/build_iap2bt.sh`; `scripts/build-socketonly-shim.sh`;
+   `CPINC=/tmp/cpaac-sock/cpaac.inc build/iap2-bridge/make_bundle.sh` (fresh `AP.txt`).
+4. Release: `scripts/make-release.sh`; `./install.sh /Volumes/<STICK>`; verify `SHA256SUMS`.
+5. Car (user): engine/accessory on, head unit fully started; insert the stick. The payload runs
+   `scripts/preflight.sh` first. If refused, read `INSTALL.log` and stop — nothing was changed.
+   If OK, it deploys, sets autostart and reboots; remove the stick while it reboots.
+6. Pair the iPhone once over Bluetooth; the AP is `IONIQ6-CarPlay`. Verify `INSTALL.log`,
+   `CONTROL.log`, `collected/`, `/rw_data/om/iap2-bridge-boot.log`, `iap2bt.log`, and the
+   screen/audio/Apple Maps TBT.
+7. Known limits (do not promise these): Waze/Google Maps cluster/HUD TBT is not available (the
+   iAP2 guidance is the Apple Maps/system path); intermittent audio pops (channel/CIM work in
+   progress); no cluster now-playing in wireless; EV routing and CarPlay Ultra are TODOs.
+8. Rollback: `./install.sh --uninstall /Volumes/<STICK>` and insert it; or the `disable-ap`
+   marker; the pinhole as the last resort. Stock boot returns the home Wi-Fi + SSH.
+
+## When it fails
+
+Read `INSTALL.log`, `CONTROL.log`, `collected/` and the bridge logs before changing anything.
+A preflight refusal means the unit's stock files differ: build/port per unit (`collect` +
+`docs/REPRODUCE.md`); never bypass the gate. The reports go in `diagnostics/` (no personal data).

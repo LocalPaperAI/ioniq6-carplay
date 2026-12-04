@@ -10,6 +10,20 @@ different platform and are not this installer.
 - the release (`dist/ioniq6-carplay-<ver>/`) or this repository;
 - macOS (the host scripts use `shasum`, `cmp`, `cp`).
 
+## From the repo (developer/agent)
+
+The upstream `iap2bt`/Opus source is vendored in `third_party/ioniq5-mods/`; the car's proprietary
+files are not. Build and release:
+
+1. Collect the user's unit inputs over SSH: `HOST=sinon@<unit> PORT=2222
+   build/iap2-bridge/collect_from_unit.sh` (framework, glibc 2.25 libs, stock `vbtd-51`).
+2. `build/iap2-bridge/build_iap2bt.sh`, `scripts/build-socketonly-shim.sh`,
+   `CPINC=/tmp/cpaac-sock/cpaac.inc build/iap2-bridge/make_bundle.sh` (fresh `AP.txt`).
+3. `scripts/make-release.sh`; then the USB steps below.
+
+The end-to-end runbook for an agent is `AGENTS.md`; the from-zero recipe `docs/REPRODUCE.md`.
+The proprietary unit files and the AP PSK are never committed or redistributed.
+
 ## Install
 
 1. Plug the stick into the Mac: `./install.sh /Volumes/<STICK>`.

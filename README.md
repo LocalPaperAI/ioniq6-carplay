@@ -1,6 +1,6 @@
 # IONIQ 6 — Wireless CarPlay (Gen5W, 260128)
 
-Private working repository for the **wireless CarPlay bridge** on our Hyundai IONIQ 6 head unit.
+Working repository for the **wireless CarPlay bridge** on our Hyundai IONIQ 6 head unit.
 Same Gen5W firmware family as the IONIQ 5 (not ccNC; only the update method differs). The unit is
 rooted and there is **no external CarPlay dongle**: the car's own receiver does the AirPlay.
 
@@ -32,8 +32,10 @@ Status as of 2026-12-04.
 
 `./install.sh /Volumes/<STICK>` arms the stick; on insert the payload runs
 `scripts/preflight.sh` (stock `vbtd`/framework hashes + Wi-Fi radio) and refuses unsupported
-units, changing nothing and leaving `INSTALL.log`. Full steps: `docs/INSTALL.md`; target matrix:
-`docs/SUPPORTED.md`. Undo: `./install.sh --uninstall /Volumes/<STICK>`.
+units, changing nothing and leaving `INSTALL.log`. Full steps: `docs/INSTALL.md` (from the
+release or from the vendored sources in `third_party/ioniq5-mods/`); target matrix:
+`docs/SUPPORTED.md`; the agent runbook: `AGENTS.md`. Undo:
+`./install.sh --uninstall /Volumes/<STICK>`.
 
 ## How it works
 

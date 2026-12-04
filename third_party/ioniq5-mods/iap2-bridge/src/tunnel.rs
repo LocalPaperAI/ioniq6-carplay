@@ -1,0 +1,111 @@
+//! iAP2 inside the CarPlay (AirPlay) session. Once wireless CarPlay runs, the phone asks the car to
+//! drop Bluetooth (disableBluetooth) and vbtd closes our SPP link about a second later (run 17), so
+//! the accessory's iAP2 has to go on inside the session, as LIVI's does: the phone's iAP2 bytes
+//! arrive as `iAPSendMessage` session commands and ours go back the same way. libcpaac.so in
+//! AppProjection carries them between the session and two FIFOs (label '*', made by the script):
+//!   up   (shim -> us): records [kind u8][len u32 BE][bytes]; 1 = session started, 2 = phone data,
+//!                      3 = session ended
+//!   down (us -> shim): records [len u32 BE][bytes], each sent to the phone as one iAPSendMessage
+//!
+//! Both FIFOs are opened read+write so neither open blocks and reads never see EOF.
+
+use std::io::{Read, Write};
+use tokio::sync::mpsc::{self, UnboundedSender};
+
+pub enum Up {
+    Start,
+    Data(Vec<u8>),
+    End,
+}
+
+pub fn spawn_reader(path: &str, tx: UnboundedSender<Up>) -> std::io::Result<()> {
+    let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+    std::thread::spawn(move || {
+        let mut acc: Vec<u8> = Vec::new();
+        let mut buf = vec![0u8; 65536];
+        loop {
+            let n = match f.read(&mut buf) {
+                Ok(n) => n,
+                Err(e) => {
+                    crate::log!("tunnel fifo read error: {e}");
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    continue;
+                }
+            };
+            acc.extend_from_slice(&buf[..n]);
+            while acc.len() >= 5 {
+                let len = u32::from_be_bytes([acc[1], acc[2], acc[3], acc[4]]) as usize;
+                if acc.len() < 5 + len {
+                    break;
+                }
+                let up = match acc[0] {
+                    1 => Up::Start,
+                    2 => Up::Data(acc[5..5 + len].to_vec()),
+                    3 => Up::End,
+                    k => {
+                        crate::log!("tunnel: unknown record kind {k} ({len} bytes) - dropping the buffer");
+                        acc.clear();
+                        break;
+                    }
+                };
+                acc.drain(..5 + len);
+                if tx.send(up).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+    Ok(())
+}
+
+pub fn spawn_writer(path: &str) -> std::io::Result<UnboundedSender<Vec<u8>>> {
+    let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        while let Some(data) = rx.blocking_recv() {
+            let mut rec = (data.len() as u32).to_be_bytes().to_vec();
+            rec.extend_from_slice(&data);
+            if let Err(e) = f.write_all(&rec) {
+                crate::log!("tunnel fifo write error: {e}");
+            }
+        }
+    });
+    Ok(tx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fifo(name: &str) -> String {
+        let p = std::env::temp_dir().join(format!("iap2bt-tun-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let c = std::ffi::CString::new(p.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        p.to_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn records_both_ways() {
+        let (up, down) = (fifo("up"), fifo("down"));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        spawn_reader(&up, tx).unwrap();
+        // the shim's records, split across writes the way a pipe may deliver them
+        let mut w = std::fs::OpenOptions::new().read(true).write(true).open(&up).unwrap();
+        w.write_all(&[1, 0, 0, 0, 0, 2, 0, 0]).unwrap();
+        w.write_all(&[0, 3, b'a', b'b', b'c', 3, 0, 0, 0, 0]).unwrap();
+        let got: Vec<_> = (0..3).map(|_| rx.blocking_recv().unwrap()).collect();
+        assert!(matches!(got[0], Up::Start));
+        assert!(matches!(&got[1], Up::Data(d) if d == b"abc"));
+        assert!(matches!(got[2], Up::End));
+
+        let out = spawn_writer(&down).unwrap();
+        let mut r = std::fs::OpenOptions::new().read(true).write(true).open(&down).unwrap();
+        out.send(b"hello".to_vec()).unwrap();
+        let mut buf = [0u8; 9];
+        r.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, &[0, 0, 0, 5, b'h', b'e', b'l', b'l', b'o']);
+        let _ = std::fs::remove_file(&up);
+        let _ = std::fs::remove_file(&down);
+    }
+}

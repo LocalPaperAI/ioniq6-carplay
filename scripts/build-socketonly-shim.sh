@@ -10,7 +10,7 @@ set -eu
 D=$(cd "$(dirname "$0")" && pwd)
 B=${BRIDGE_BUILD:-$D/../build/iap2-bridge}
 SRC=${CPAAC_SRC:-$D/../vendor/cpaac.c}
-OPUS=${OPUS:-/tmp/mods/ioniq5-mods-share/iap2-bridge/third_party/opus-1.6.1}
+OPUS=${OPUS:-$D/../third_party/ioniq5-mods/iap2-bridge/third_party/opus-1.6.1}
 FW=${FW:-$B/unit/libCarPlayAppFramework.so}
 LIBS=${LIBS:-$B/unitlibs}
 OUT=${OUT:-/tmp/cpaac-sock}
