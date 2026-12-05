@@ -33,9 +33,25 @@ Marker files are empty files at the stick root; they are consumed to `*.done` be
 4. Wait for the listener log (e.g. `SINON.log`) → `Finished successfully`, remove the stick.
 5. On the Mac, inspect `collected/cpaac-live.log`:
    - `screenDisplay:` (descriptor values),
-   - `playout (102, 10.0 s):` (margin, glitches, decode),
+   - `playout (102, 10.0 s):` (margin, glitches, jumps, decode),
+   - `jump:` (one line per sample-time discontinuity, with monotonic timestamp and size),
    - `alsa: writei …` / `period_time_near` / `buffer_time_near` / `set_rate_resample`,
    - `iap2sock tx/rx` (socket protocol).
+
+## C-bis. Channel/CIM round (pop attribution)
+
+Purpose: decide whether the sample-time jumps (the pops) follow Wi-Fi channel events.
+
+1. Stick: `deploy` + `sniff-on` in one insert (the deploy applies the sniff marker itself and the
+   reboot is needed for the new bundle; the marker is consumed to `*.done`).
+2. Drive: music 5–10 min, 2–3 track changes, one Apple Maps route; then `collect` (**C**).
+3. Read `collected/cpaac-run.log` (the `jump:` lines), `collected/chanmon.log` (chanspec/chanim_mode
+   every 5 s), `diag/system.txt` (`ch_switch`, `WLAN`, `chanim_stats`, the `CIM` switch state).
+4. `python3 scripts/correlate-jumps.py <the collected root>`: a jump ratio well above 1 around the
+   channel events is the CIM lead; ~1 sends the work to the sync/IO, RT/mlock and C-state levers.
+5. A/B with the **`chanim-off`** marker: `wl chanim_mode 0` is applied at every AP up and logged
+   (`CIM off: …`); repeat 2–4 and compare jumps per 10 s. Revert with **`chanim-on`**.
+   The channel monitor and the `chanim_apply` lines are always on (one `wl` ioctl per 5 s).
 
 ## D. Wired baseline (OEM iAP2Service traffic)
 

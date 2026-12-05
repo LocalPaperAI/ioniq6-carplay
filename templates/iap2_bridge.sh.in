@@ -239,6 +239,35 @@ power_save_off(){
   L "power save: $(iw dev wlan0 get power_save 2>&1 | tr '\n' ' ')"
 }
 
+# --- channel interference mitigation (CIM) + channel timeline -----------------------------------
+# The chip's firmware can move the AP channel on its own (wl_cfg80211_ch_switch_notify -> dmesg
+# ch_switch): every phone stall follows such a move. `chanim_mode 0` turns the mechanism off; the
+# AP frequency in the config is already fixed (no ACS). A/B switch: iap2_chanim_off (sticks) or
+# $OM/iap2/chanim_off (persistent); without it the firmware keeps deciding.
+CHANMON=$OM/iap2-chanmon.log
+chanim_wanted(){ [ -f "$OM/iap2/chanim_off" ] && return 0; for m in $(usb_mounts); do [ -f "$m/iap2_chanim_off" ] && return 0; done; return 1; }
+wl_(){ "$B/iap2bt" wlcmd wlan0 "$@" 2>&1; }
+wlrep(){ sed -n "s/.*reply='\([^']*\)'.*/\1/p"; }
+chanim_apply(){
+  L "channel: chanspec $(wl_ chanspec | wlrep) / chanim_mode $(wl_ chanim_mode | wlrep) / interference $(wl_ interference | wlrep)"
+  if chanim_wanted; then
+    L "CIM off: $(wl_ chanim_mode 0 | wlrep)"
+    L "CIM after: chanim_mode $(wl_ chanim_mode | wlrep) chanspec $(wl_ chanspec | wlrep)"
+  fi
+}
+# One line every 5 s and nothing else: the channel timeline the playout jumps are correlated with
+# (the switch itself is in dmesg ch_switch). Capped, the session logs do not need history.
+chan_mon(){
+  : > "$CHANMON"
+  while :; do
+    a=$(wl_ chanspec | wlrep); c=$(wl_ chanim_mode | wlrep)
+    s=$(iw dev wlan0 station dump 2>/dev/null | sed -n 's/^[[:space:]]*signal:[[:space:]]*\(.*\)/\1/p' | head -1)
+    echo "up $(cut -d' ' -f1 /proc/uptime) $(date '+%H:%M:%S' 2>/dev/null) chanspec=$a chanim_mode=$c apch=$(ap_chan) signal=${s:-?}" >> "$CHANMON" 2>/dev/null
+    [ "$(wc -c < "$CHANMON" 2>/dev/null || echo 0)" -gt 262144 ] && sed -i '1,1000d' "$CHANMON" 2>/dev/null
+    sleep 5
+  done
+}
+
 # Background keeper (its own mode): every 5 s, if wlan0 is not an AP on air, evict + restart.
 # Three failed restarts in a row on 5 GHz -> back to the proven 2.4 GHz config.
 ap_keeper(){
@@ -250,7 +279,7 @@ ap_keeper(){
     if ! ap_on_air; then
       n=$((n+1)); L "AP not on air ($(ap_brief)) - restart #$n"
       evict_oem_wifi; ap_start >> "$LOG" 2>&1
-      if wait_ap 10; then L "AP back: $(ap_brief)"; fails=0
+      if wait_ap 10; then L "AP back: $(ap_brief)"; chanim_apply; fails=0
       else
         fails=$((fails+1)); L "AP still down: $(ap_brief)"
         case "$(cat "$R/ap_conf" 2>/dev/null)" in *5g-*)
@@ -398,6 +427,10 @@ ap_up(){
 # The AP is on air (or as good as it gets): power save, keeper, the credentials for the phone, firewall.
 ap_finish(){
   power_save_off
+  chanim_apply
+  for p in $(cat "$R/chanmon.pid" 2>/dev/null); do kill "$p" 2>/dev/null; done
+  setsid sh "$B/iap2_bridge.sh" chanmon < /dev/null > /dev/null 2>&1 &
+  echo $! > "$R/chanmon.pid"; L "channel monitor started (pid $!, $(basename "$CHANMON"))"
   for p in $(cat "$R/apkeeper.pid" 2>/dev/null); do kill "$p" 2>/dev/null; done
   cp "$0" "$B/iap2_bridge.sh" 2>/dev/null
   setsid sh "$B/iap2_bridge.sh" apkeeper < /dev/null > /dev/null 2>&1 &
@@ -439,7 +472,7 @@ ensure_ll6(){
 }
 
 ap_down(){
-  for p in $(cat "$R/bootrun.pid" "$R/dhcpd.pid" "$R/apkeeper.pid" "$R/dltkeeper.pid" "$R/sniff.pid" 2>/dev/null); do kill "$p" 2>/dev/null; done
+  for p in $(cat "$R/bootrun.pid" "$R/dhcpd.pid" "$R/apkeeper.pid" "$R/dltkeeper.pid" "$R/sniff.pid" "$R/chanmon.pid" 2>/dev/null); do kill "$p" 2>/dev/null; done
   # the AP stays (it is the owner's access path); supplicantmanager may run again
   systemctl unmask --runtime supplicantmanager.service supplicantmanager.path >/dev/null 2>&1
   for t in iptables ip6tables; do
@@ -463,6 +496,7 @@ port_owner(){
 
 stop_bridge(){
   for p in $(cat "$R/pid" 2>/dev/null) $(pidof iap2bt 2>/dev/null); do kill "$p" 2>/dev/null; done
+  for p in $(cat "$R/chanmon.pid" 2>/dev/null); do kill "$p" 2>/dev/null; done
 }
 
 # ---- wireless media audio: libcpaac.so in AppProjection ----
@@ -801,7 +835,7 @@ MODE=on
 case "$(basename "$0")" in *off*) MODE=off ;; *status*) MODE=status ;; *wired*) MODE=wired ;; esac
 [ -n "${1:-}" ] && MODE=$1
 LOG=$OM/iap2-bridge-$MODE.log     # one log per mode, so `off` never overwrites the status capture
-case "$MODE" in apkeeper|dltkeeper|boot|bootrun) ;; *) mark RUNNING "mode $MODE - wait for $NAME.DONE before the next step" ;; esac
+case "$MODE" in apkeeper|dltkeeper|chanmon|boot|bootrun) ;; *) mark RUNNING "mode $MODE - wait for $NAME.DONE before the next step" ;; esac
 
 # extra iap2bt settings for the boot path (persistent or stick), e.g. hud_tty=/dev/ttyS1
 append_extra_boot(){
@@ -814,6 +848,9 @@ append_extra_boot(){
 case "$MODE" in
 apkeeper)
   ap_keeper; exit 0
+  ;;
+chanmon)
+  chan_mon; exit 0
   ;;
 dltkeeper)
   dlt_keeper; exit 0
@@ -936,7 +973,7 @@ on)
   L "==== iAP2 BT bridge: ON   uid=$(id -u)  build $VBTD_PATCHED_SHA ===="
   smack_state
   # a clean, stock starting point
-  stop_bridge; for p in $(cat "$R/bootrun.pid" "$R/dhcpd.pid" "$R/apkeeper.pid" "$R/dltkeeper.pid" "$R/sniff.pid" 2>/dev/null); do kill "$p" 2>/dev/null; done; unbind_vbtd
+  stop_bridge; for p in $(cat "$R/bootrun.pid" "$R/dhcpd.pid" "$R/apkeeper.pid" "$R/dltkeeper.pid" "$R/sniff.pid" "$R/chanmon.pid" 2>/dev/null); do kill "$p" 2>/dev/null; done; unbind_vbtd
   # om_carplay's `off` restarts AppProjection (the receiver), so only run it if its binds are live
   if [ -x "$OM/om_carplay.sh" ] && grep -qE ' /app/bin/(iAP2Service-2.0|BluetoothHMI|AppProjection) ' /proc/mounts; then
     sh "$OM/om_carplay.sh" off >/dev/null 2>&1; L "om_carplay binds were live - reverted"

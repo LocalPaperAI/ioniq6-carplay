@@ -30,8 +30,9 @@ iAP2 guidance is the Apple Maps/system path); EV routing and CarPlay Ultra are T
 
 ## Current audio setup (verify, do not assume)
 
-- `libcpaac` **socket-only** shim `10ea6bd6…` (the ALSA-hook shim killed CarPlay; never deploy it
-  in the audio path).
+- `libcpaac` **socket-only** shim, now `bcbdd4c6…` — the previous socket-only `10ea6bd6…` plus one
+  `jump:` log line per sample-time discontinuity (the ALSA-hook shim killed CarPlay; never deploy it
+  in the audio path). Rollback = `./install.sh --uninstall`.
 - `margin.conf` with `extra_ms=40` (one-shot; it reverts at the first session latency change).
 - `nosniff` on the unit for the last session. The current bundle is local in
   `build/iap2-bridge/bundle` (`iap2bt` `5fb8e4ea…`); `AP.txt` is local and gitignored.
@@ -58,9 +59,11 @@ latency is mitigation.
 
 ## Levers not yet tried (priority order)
 
-1. **Channel/CIM** — `wl -i wlan0 chanspec/chanim_mode/chanim_stats`, hostapd
-   `chanspec/obss/glitch/badplcp/knoise`, `dmesg | grep ch_switch`; pin `channel=149` / ACS off;
-   `chanim_mode 0`; country/regdomain; neighbors. (UWP `notes/hotspot-channel-debugging.md`.)
+1. **Channel/CIM** — instrumented and in progress: `chanim_apply` logs `chanspec/chanim_mode`
+   and applies `chanim_mode 0` on the `chanim-off` marker; a 5 s `chanmon` writes
+   `collected/chanmon.log`; `jump:` lines carry the monotonic time; run
+   `scripts/correlate-jumps.py <collected>` (ratio ≫ 1 = channel lead). See
+   `docs/FINDINGS-2026-12-05.md` and `docs/TESTING.md` C-bis.
 2. **Sync / I-O** — `iap2bt`'s `L()` runs `sync` on every runtime line (`[ -n "$UP" ] || sync`;
    `UP` empty after bootrun) on eMMC with `wa` 3.5–4 %. Batch/tmpfs the runtime logs; `vm.dirty_*`.
 3. **RT / page faults** — `chrt -f` on the AppProjection audio thread (`ps -T`, `top -H`),

@@ -1838,7 +1838,15 @@ EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uin
 		if (gap < P.gap_min) P.gap_min = gap;
 		if (gap > P.gap_max) P.gap_max = gap;
 	}
-	if (sample_time != P.next_sample) P.jumps++;
+	if (sample_time != P.next_sample) {
+		/* One line per discontinuity: this is the pop, and its timestamp against dmesg ch_switch /
+		 * chanim lines is what attributes it (receiver rebase vs sender reordering). */
+		if (P.jumps < 400)
+			L("jump: sample %u -> %u (%+.1f ms, newest ts %+d frames), latency %d, rtp %d",
+			  P.next_sample, sample_time, (double)((int64_t)sample_time - (int64_t)P.next_sample) * 1000.0 / rate,
+			  (int32_t)(AT(s, 0x1a24) - sample_time), latency, rtp_ofs);
+		P.jumps++;
+	}
 	P.next_sample = sample_time + frames, P.last = now;
 	/* newest received packet's end on the play timeline, less the end of this read */
 	int32_t margin = (int32_t)(AT(s, 0x1a24) + FRAMES_PER_PACKET + rtp_ofs + latency - (sample_time - AT(s, 0xc90) + frames));

@@ -88,6 +88,7 @@ if [ -f "$usb_root/collect" ]; then
 		[ -f "/rw_data/om/$f" ] && { cp "/rw_data/om/$f" "$usb_root/collected/$f" && log "collected $f"; }
 	done
 	[ -f /run/iap2bt/cpaac.log ] && { cp /run/iap2bt/cpaac.log "$usb_root/collected/cpaac-run.log"; log "collected cpaac-run.log"; }
+	[ -f /rw_data/om/iap2-chanmon.log ] && { cp /rw_data/om/iap2-chanmon.log "$usb_root/collected/chanmon.log"; log "collected chanmon.log"; }
 	[ -f /tmp/cluster-capture.out ] && { cp /tmp/cluster-capture.out "$usb_root/collected/cluster-capture.out"; log "collected cluster-capture.out"; }
 	mkdir -p "$usb_root/diag"
 	{
@@ -110,7 +111,8 @@ if [ -f "$usb_root/collect" ]; then
 		echo "== thermal/errors =="; dmesg 2>/dev/null | grep -iE 'thermal|throttl|watchdog|soft lockup|hung|oom|killed' | tail -40
 		echo "== wifi wl =="; command -v wl >/dev/null 2>&1 && { wl -i wlan0 status 2>&1; wl -i wlan0 rate 2>&1; wl -i wlan0 counters 2>&1; wl -i wlan0 assoclist 2>&1; }
 		echo "== wifi iw =="; command -v iw >/dev/null 2>&1 && { iw dev wlan0 info 2>&1; iw dev wlan0 link 2>&1; iw dev wlan0 station dump 2>&1; }
-		echo "== wifi chanspec =="; command -v wl >/dev/null 2>&1 && { wl -i wlan0 chanspec 2>&1; wl -i wlan0 chanim_mode 2>&1; wl -i wlan0 chanim_stats 2>&1; }
+		echo "== wifi chanspec =="; command -v wl >/dev/null 2>&1 && { wl -i wlan0 chanspec 2>&1; wl -i wlan0 chanim_mode 2>&1; wl -i wlan0 chanim_stats 2>&1; wl -i wlan0 interference 2>&1; }
+		echo "== chanim switch =="; ls -l /rw_data/om/iap2/chanim_off 2>&1; grep -a 'CIM ' /rw_data/om/iap2-ap.log 2>/dev/null | tail -4
 		echo "== wifi ch_switch =="; dmesg 2>/dev/null | grep -iE 'ch_switch|WLC_E_|deauth|disassoc|AP/GO' | tail -30
 		echo "== hostapd chanspec =="; grep -aE 'chanspec|obss|glitch|badplcp|knoise' /rw_data/om/iap2-ap.log 2>/dev/null | tail -20
 	} > "$usb_root/diag/system.txt" 2>&1
@@ -148,9 +150,12 @@ if [ -f "$usb_root/deploy" ] && [ -d "$usb_root/iap2" ]; then
 			log "deploy: missing $f"
 		fi
 	done
-	for f in display.conf margin.conf alsa.conf extra.conf nosniff; do
+	for f in display.conf margin.conf alsa.conf extra.conf nosniff chanim_off; do
 		[ -f "$usb_root/iap2/$f" ] && { cp "$usb_root/iap2/$f" "/rw_data/om/iap2/$f"; log "installed $f"; }
 	done
+	# capture switch applied in the same insert, so a deploy does not need a second round trip
+	if [ -f "$usb_root/sniff-on" ]; then rm -f /rw_data/om/iap2/nosniff; mv "$usb_root/sniff-on" "$usb_root/sniff-on.done"; log "sniff-on with the deploy: nosniff removed"; fi
+	if [ -f "$usb_root/sniff-off" ]; then : > /rw_data/om/iap2/nosniff; mv "$usb_root/sniff-off" "$usb_root/sniff-off.done"; log "sniff-off with the deploy: nosniff created"; fi
 	if [ -f "$usb_root/wiredboot" ]; then
 		: > /rw_data/om/iap2/wiredboot
 		mv "$usb_root/wiredboot" "$usb_root/wiredboot.done" 2>/dev/null
@@ -181,6 +186,22 @@ if [ -f "$usb_root/sniff-on" ]; then
 	rm -f /rw_data/om/iap2/nosniff
 	mv "$usb_root/sniff-on" "$usb_root/sniff-on.done" 2>/dev/null
 	log "sniff-on: nosniff removed - rebooting (15-min UDP capture at boot)"
+	reboot_hu
+	exit 0
+fi
+
+if [ -f "$usb_root/chanim-off" ]; then
+	: > /rw_data/om/iap2/chanim_off
+	mv "$usb_root/chanim-off" "$usb_root/chanim-off.done" 2>/dev/null
+	log "chanim-off: CIM disabled (chanim_mode 0 at AP up) - rebooting"
+	reboot_hu
+	exit 0
+fi
+
+if [ -f "$usb_root/chanim-on" ]; then
+	rm -f /rw_data/om/iap2/chanim_off
+	mv "$usb_root/chanim-on" "$usb_root/chanim-on.done" 2>/dev/null
+	log "chanim-on: CIM back to the firmware default - rebooting"
 	reboot_hu
 	exit 0
 fi
