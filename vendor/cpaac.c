@@ -37,6 +37,8 @@
  * and the real libCarPlayAppFramework.so; libopus is linked in statically (third_party, build.sh). */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #include <errno.h>
 #include <math.h>
 #include <fcntl.h>
@@ -1766,16 +1768,17 @@ EXPORT int32_t _AudioStreamSetProperty(void *stream, const void *prop, const voi
 #define PC_WINDOW_S 10 /* of audio read */
 typedef int32_t (*ReadFn)(void *session, uint32_t type, uint32_t sample_time, uint64_t host_time, void *buf, size_t len);
 static struct {
-	double t0, last, gap_min, gap_max, margin_sum;
+	double t0, last, gap_min, gap_max, margin_sum, last_gap, prev_gap;
 	int32_t margin_min, margin_max, latency, rtp_ofs;
-	uint32_t reads, short_reads, jumps, next_sample, glitches, win_frames;
+	uint32_t reads, short_reads, jumps, next_sample, glitches, win_frames, last_newest;
+	uint64_t last_host; int have_host;
 	void *session;
 } P;
-static struct { pthread_mutex_t mu; double max, sum; uint32_t n; } D = {PTHREAD_MUTEX_INITIALIZER, 0, 0, 0}; /* AAC decode, the receive thread */
+static struct { pthread_mutex_t mu; double max, sum; uint32_t n; int tid; } D = {PTHREAD_MUTEX_INITIALIZER, 0, 0, 0, 0}; /* AAC decode, the receive thread */
 static void decode_time(double ms)
 {
 	pthread_mutex_lock(&D.mu);
-	D.n++, D.sum += ms;
+	D.n++, D.sum += ms, D.tid = (int)syscall(SYS_gettid);
 	if (ms > D.max) D.max = ms;
 	pthread_mutex_unlock(&D.mu);
 }
@@ -1794,6 +1797,7 @@ static void playout_line(const void *s, uint32_t rate, double now)
 	  P.margin_min * k, P.reads ? P.margin_sum / P.reads * k : 0, P.margin_max * k, P.short_reads, gl - P.glitches,
 	  gl, P.jumps, dn, davg, dmax);
 	P.glitches = gl;
+	if (D.tid) L("playout (102): decode ran on tid %d (last window)", D.tid);
 	P.t0 = now, P.reads = P.short_reads = P.jumps = P.win_frames = 0, P.margin_sum = 0;
 	P.gap_min = 1e9, P.gap_max = 0, P.margin_min = INT32_MAX, P.margin_max = INT32_MIN;
 }
@@ -1855,21 +1859,25 @@ EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uin
 			P.latency = latency = (int32_t)((uint32_t)latency + add);
 		}
 	}
+	double gap = P.reads ? now - P.last : 0;
 	if (P.reads) {
-		double gap = now - P.last;
 		if (gap < P.gap_min) P.gap_min = gap;
 		if (gap > P.gap_max) P.gap_max = gap;
 	}
 	if (sample_time != P.next_sample) {
-		/* One line per discontinuity: this is the pop, and its timestamp against dmesg ch_switch /
-		 * chanim lines is what attributes it (receiver rebase vs sender reordering). */
+		/* One line per discontinuity. It carries what is needed to tell a caller-side skipped
+		 * period (gap of this or the previous read large, host_time also stepping) from a
+		 * framework-side trim (host_time on grid, small delta). */
 		if (P.jumps < 400)
-			L("jump: sample %u -> %u (%+.1f ms, newest ts %+d frames), latency %d, rtp %d",
+			L("jump: sample %u -> %u (%+.1f ms), gap %.1f ms (prev %.1f), newest %+d frames, "
+			  "host %+lld, glitch %u, tid %d",
 			  P.next_sample, sample_time, (double)((int64_t)sample_time - (int64_t)P.next_sample) * 1000.0 / rate,
-			  (int32_t)(AT(s, 0x1a24) - sample_time), latency, rtp_ofs);
+			  gap * 1000.0, P.prev_gap * 1000.0, (int32_t)(AT(s, 0x1a24) - P.last_newest),
+			  P.have_host ? (long long)(host_time - P.last_host) : 0LL, AT(s, 0x1a68), (int)syscall(SYS_gettid));
 		P.jumps++;
 	}
 	P.next_sample = sample_time + frames, P.last = now;
+	P.prev_gap = gap, P.last_newest = AT(s, 0x1a24), P.last_host = host_time, P.have_host = 1;
 	/* newest received packet's end on the play timeline, less the end of this read */
 	int32_t margin = (int32_t)(AT(s, 0x1a24) + FRAMES_PER_PACKET + rtp_ofs + latency - (sample_time - AT(s, 0xc90) + frames));
 	P.reads++, P.margin_sum += margin, P.win_frames += frames;
