@@ -113,6 +113,8 @@ if [ -f "$usb_root/collect" ]; then
 		echo "== wifi iw =="; command -v iw >/dev/null 2>&1 && { iw dev wlan0 info 2>&1; iw dev wlan0 link 2>&1; iw dev wlan0 station dump 2>&1; }
 		echo "== wifi chanspec =="; command -v wl >/dev/null 2>&1 && { wl -i wlan0 chanspec 2>&1; wl -i wlan0 chanim_mode 2>&1; wl -i wlan0 chanim_stats 2>&1; wl -i wlan0 interference 2>&1; }
 		echo "== chanim switch =="; ls -l /rw_data/om/iap2/chanim_off 2>&1; grep -a 'CIM ' /rw_data/om/iap2-ap.log 2>/dev/null | tail -4
+		echo "== display override =="; ls -l /rw_data/om/iap2/display.conf 2>&1; cat /rw_data/om/iap2/display.conf 2>&1; echo "-- staged --"; cat /run/iap2bt/cpaac.display 2>&1
+		echo "-- descriptor --"; grep -a 'screenDisplay' /run/iap2bt/cpaac.log 2>/dev/null | tail -3; grep -a 'display override' /rw_data/om/iap2-bridge-boot.log 2>/dev/null | tail -2
 		echo "== wifi ch_switch =="; dmesg 2>/dev/null | grep -iE 'ch_switch|WLC_E_|deauth|disassoc|AP/GO' | tail -30
 		echo "== hostapd chanspec =="; grep -aE 'chanspec|obss|glitch|badplcp|knoise' /rw_data/om/iap2-ap.log 2>/dev/null | tail -20
 	} > "$usb_root/diag/system.txt" 2>&1
@@ -151,7 +153,12 @@ if [ -f "$usb_root/deploy" ] && [ -d "$usb_root/iap2" ]; then
 		fi
 	done
 	for f in display.conf margin.conf alsa.conf extra.conf nosniff chanim_off; do
-		[ -f "$usb_root/iap2/$f" ] && { cp "$usb_root/iap2/$f" "/rw_data/om/iap2/$f"; log "installed $f"; }
+		[ -f "$usb_root/iap2/$f" ] || continue
+		if [ "$f" = display.conf ] && [ ! -s "$usb_root/iap2/$f" ]; then
+			log "deploy: iap2/display.conf is empty - keeping the unit's override (marker clear-display removes it)"
+			continue
+		fi
+		cp "$usb_root/iap2/$f" "/rw_data/om/iap2/$f"; log "installed $f"
 	done
 	# capture switch applied in the same insert, so a deploy does not need a second round trip
 	if [ -f "$usb_root/sniff-on" ]; then rm -f /rw_data/om/iap2/nosniff; mv "$usb_root/sniff-on" "$usb_root/sniff-on.done"; log "sniff-on with the deploy: nosniff removed"; fi

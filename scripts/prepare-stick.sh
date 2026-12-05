@@ -22,7 +22,16 @@ cp "$D/capture-cluster.sh" "$V/scripts/capture-cluster.sh" && chmod 755 "$V/scri
 cp "$D/preflight.sh" "$V/scripts/preflight.sh" && chmod 755 "$V/scripts/preflight.sh"
 SVC="$D/../build/iap2-bridge/out/om-iap2-boot.service"
 [ -f "$SVC" ] && cp "$SVC" "$V/iap2/om-iap2-boot.service"
-: > "$V/iap2/display.conf"   # empty -> default descriptor (no DPI override)
+# display.conf: only a real one is put on the stick. An empty file used to be written here and a
+# deploy installed it, silently dropping the DPI override (seen 2026-12-03: n5/n6 gone, UI small).
+# CLEAR_DISPLAY=1 is the explicit way to remove the override.
+if [ -n "${DISPLAY_CONF_FILE:-}" ] && [ -s "$DISPLAY_CONF_FILE" ]; then
+	cp "$DISPLAY_CONF_FILE" "$V/iap2/display.conf"
+elif [ "${CLEAR_DISPLAY:-0}" = 1 ]; then
+	: > "$V/iap2/display.conf"
+else
+	rm -f "$V/iap2/display.conf"   # the stick's own previous override stays only if it is a real file
+fi
 for m in "$@"; do : > "$V/$m"; done
 sync
 echo "prepared $V"

@@ -90,6 +90,12 @@ Compare `playout` glitches per 10 s and the perceived pops. Revert by deleting t
 
 ## F. Display A/B
 
+**Never ship an empty `iap2/display.conf`.** A deploy installs it and the DPI override silently
+disappears (the AirPlay descriptor falls back to the framework default `243x91`; the real panel is
+`292x110`) — that is the 2026-12-03 regression. The payload now refuses an empty one and the boot
+log says `display override: none`; `clear-display` is the explicit way to remove the override.
+
+
 Use `set-display` + `iap2_display.conf` (the payload installs it and reboots):
 
 ```

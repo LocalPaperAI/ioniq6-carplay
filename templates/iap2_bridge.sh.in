@@ -583,8 +583,12 @@ audio_bind(){
   rm -f "$R/cpaac.display" "$R/cpaac.margin" "$R/cpaac.alsa"
   dsrc=""; [ -f "$OM/iap2/display.conf" ] && dsrc="$OM/iap2/display.conf"
   [ -n "$dsrc" ] || for m in $(usb_mounts); do [ -f "$m/iap2_display.conf" ] && { dsrc="$m/iap2_display.conf"; break; }; done
+  [ -n "$dsrc" ] && [ ! -s "$dsrc" ] && { L "display override: $dsrc is EMPTY - ignored (the framework default is 243x91, the panel is 292x110)"; dsrc=""; }
   if [ -n "$dsrc" ]; then cp "$dsrc" "$R/cpaac.display"; chmod 666 "$R/cpaac.display"; chsmack -a '*' "$R/cpaac.display" 2>/dev/null
-    L "display override from $dsrc: $(tr '\n' ' ' < "$R/cpaac.display")"; fi
+    L "display override from $dsrc: $(tr '\n' ' ' < "$R/cpaac.display")"
+  else
+    L "display override: none - descriptor as the framework builds it (wireless default 243x91; real panel n5=292 n6=110)"
+  fi
   msrc=""; [ -f "$OM/iap2/margin.conf" ] && msrc="$OM/iap2/margin.conf"
   [ -n "$msrc" ] || for m in $(usb_mounts); do [ -f "$m/iap2_margin.conf" ] && { msrc="$m/iap2_margin.conf"; break; }; done
   if [ -n "$msrc" ]; then cp "$msrc" "$R/cpaac.margin"; chmod 666 "$R/cpaac.margin"; chsmack -a '*' "$R/cpaac.margin" 2>/dev/null
