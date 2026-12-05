@@ -251,7 +251,7 @@ wlrep(){ sed -n "s/.*reply='\([^']*\)'.*/\1/p"; }
 chanim_apply(){
   L "channel: chanspec $(wl_ chanspec | wlrep) / chanim_mode $(wl_ chanim_mode | wlrep) / interference $(wl_ interference | wlrep)"
   if chanim_wanted; then
-    L "CIM off: $(wl_ chanim_mode 0 | wlrep)"
+    L "CIM off: $(wl_ chanim_mode 0)"   # raw: an unsupported name shows rc/FAILED here
     L "CIM after: chanim_mode $(wl_ chanim_mode | wlrep) chanspec $(wl_ chanspec | wlrep)"
   fi
 }
