@@ -428,11 +428,11 @@ ap_up(){
 ap_finish(){
   power_save_off
   chanim_apply
+  cp "$0" "$B/iap2_bridge.sh" 2>/dev/null   # the helpers below exec it: never a stale or absent copy
   for p in $(cat "$R/chanmon.pid" 2>/dev/null); do kill "$p" 2>/dev/null; done
   setsid sh "$B/iap2_bridge.sh" chanmon < /dev/null > /dev/null 2>&1 &
   echo $! > "$R/chanmon.pid"; L "channel monitor started (pid $!, $(basename "$CHANMON"))"
   for p in $(cat "$R/apkeeper.pid" 2>/dev/null); do kill "$p" 2>/dev/null; done
-  cp "$0" "$B/iap2_bridge.sh" 2>/dev/null
   setsid sh "$B/iap2_bridge.sh" apkeeper < /dev/null > /dev/null 2>&1 &
   echo $! > "$R/apkeeper.pid"; L "AP keeper started (pid $!, log $(basename "$APLOG"))"
   ap_creds
