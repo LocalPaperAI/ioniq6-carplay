@@ -75,6 +75,11 @@ def main():
         mags = [abs(d) for _, d in jumps]
         print(f"jump size: median {statistics.median(mags):.1f} ms, max {max(mags):.1f} ms, "
               f"backward {sum(1 for _, d in jumps if d < 0)}/{len(jumps)}")
+        gaps = [b[0] - a[0] for a, b in zip(jumps, jumps[1:]) if b[0] - a[0] > 0.01]
+        if gaps:
+            print(f"jump spacing: median {statistics.median(gaps):.1f} s"
+                  + ("  <- regular: a periodic task (dlt keeper 15 s, playout window 10 s), not the channel"
+                     if 0.15 < statistics.median(gaps) < 20 else "  <- bursty"))
 
     if windows:
         print("\n10 s windows (t, jumps): " + " ".join(f"{t:.0f}:{n}" for t, n in windows))
