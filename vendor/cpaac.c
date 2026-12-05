@@ -242,12 +242,21 @@ EXPORT int32_t AirPlayInfoArrayAddScreenDisplay(void **arr, const void *id, uint
 	long v;
 	int ov = 0;
 	if (!disabled()) {
-		if (conf_get(DISPLAY_CONF, "n1", &v)) { a = (uint32_t)v; ov = 1; }
-		if (conf_get(DISPLAY_CONF, "n2", &v)) { b = (uint32_t)v; ov = 1; }
-		if (conf_get(DISPLAY_CONF, "n3", &v)) { c = (uint32_t)v; ov = 1; }
-		if (conf_get(DISPLAY_CONF, "n4", &v)) { d = (uint32_t)v; ov = 1; }
-		if (conf_get(DISPLAY_CONF, "n5", &v)) { e = (uint32_t)v; ov = 1; }
-		if (conf_get(DISPLAY_CONF, "n6", &v)) { f = (uint32_t)v; ov = 1; }
+		/* flags = the word built from CarPlayAppFrameworkPrivate (0x2/0x4/0x8/0x10). A wired iAP2
+		 * session seeds the display struct with the real panel values and it persists in the process,
+		 * which is why the scale comes out right after plugging the cable once; with the wired
+		 * reference captured we can seed the same word here and have it right from boot. */
+		if (conf_get(DISPLAY_CONF, "flags", &v)) { a = (uint32_t)v; ov = 1; }
+		/* n1..n6 are the six numbers AS LOGGED: the flags word is `a`, so n1 -> b ... n6 -> g. The
+		 * old build wrote n1 into `a` (the flags) and shifted the rest, so n5=292 n6=110 landed on
+		 * the height and the physical width (720 -> 292, 243 -> 110) and mangled the geometry
+		 * instead of setting the panel: that is the "smaller screen" the override was blamed for. */
+		if (conf_get(DISPLAY_CONF, "n1", &v)) { b = (uint32_t)v; ov = 1; }
+		if (conf_get(DISPLAY_CONF, "n2", &v)) { c = (uint32_t)v; ov = 1; }
+		if (conf_get(DISPLAY_CONF, "n3", &v)) { d = (uint32_t)v; ov = 1; }
+		if (conf_get(DISPLAY_CONF, "n4", &v)) { e = (uint32_t)v; ov = 1; }
+		if (conf_get(DISPLAY_CONF, "n5", &v)) { f = (uint32_t)v; ov = 1; }
+		if (conf_get(DISPLAY_CONF, "n6", &v)) { g = (uint32_t)v; ov = 1; }
 	}
 	L("screenDisplay: id='%s' flags=0x%x n1=%u n2=%u n3=%u n4=%u n5=%u n6=%u%s",
 	  s ? s : "?", a, b, c, d, e, f, g, ov ? " (cpaac.display)" : "");
