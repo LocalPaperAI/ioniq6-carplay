@@ -82,7 +82,11 @@ if [ -f "$usb_root/capture-cluster" ]; then
 	fi
 fi
 
-if [ -f "$usb_root/collect" ]; then
+if [ -f "$usb_root/collect" ] && [ -f "$usb_root/deploy" ]; then
+	log "collect: a deploy is pending - kept for the next insert (nothing collected from the old boot)"
+fi
+
+if [ -f "$usb_root/collect" ] && [ ! -f "$usb_root/deploy" ]; then
 	mkdir -p "$usb_root/collected"
 	for f in cpaac-live.log iap2bt.log iap2-bridge-boot.log iap2-on.out cluster-dbus.log iap2-udp.pcap iap2-ap.log; do
 		[ -f "/rw_data/om/$f" ] && { cp "/rw_data/om/$f" "$usb_root/collected/$f" && log "collected $f"; }
