@@ -42,8 +42,9 @@ Marker files are empty files at the stick root; they are consumed to `*.done` be
 
 Purpose: decide whether the sample-time jumps (the pops) follow Wi-Fi channel events.
 
-1. Stick: `deploy` + `sniff-on` in one insert (the deploy applies the sniff marker itself and the
-   reboot is needed for the new bundle; the marker is consumed to `*.done`).
+1. Stick: `collect` + `deploy` + `sniff-on` in one insert. The collect runs **first** and saves the
+   previous boot (`cpaac-live.log` keeps the last descriptor/playout), then the deploy replaces the
+   bundle, applies the sniff marker and reboots; all markers are consumed to `*.done`.
 2. Drive: music 5–10 min, 2–3 track changes, one Apple Maps route; then `collect` (**C**).
 3. Read `collected/cpaac-run.log` (the `jump:` lines), `collected/chanmon.log` (chanspec/chanim_mode
    every 5 s), `diag/system.txt` (`ch_switch`, `WLAN`, `chanim_stats`, the `CIM` switch state).

@@ -82,11 +82,7 @@ if [ -f "$usb_root/capture-cluster" ]; then
 	fi
 fi
 
-if [ -f "$usb_root/collect" ] && [ -f "$usb_root/deploy" ]; then
-	log "collect: a deploy is pending - kept for the next insert (nothing collected from the old boot)"
-fi
-
-if [ -f "$usb_root/collect" ] && [ ! -f "$usb_root/deploy" ]; then
+if [ -f "$usb_root/collect" ]; then
 	mkdir -p "$usb_root/collected"
 	for f in cpaac-live.log iap2bt.log iap2-bridge-boot.log iap2-on.out cluster-dbus.log iap2-udp.pcap iap2-ap.log; do
 		[ -f "/rw_data/om/$f" ] && { cp "/rw_data/om/$f" "$usb_root/collected/$f" && log "collected $f"; }
@@ -124,7 +120,9 @@ if [ -f "$usb_root/collect" ] && [ ! -f "$usb_root/deploy" ]; then
 	} > "$usb_root/diag/system.txt" 2>&1
 	mv "$usb_root/collect" "$usb_root/collect.done" 2>/dev/null
 	log "collect done (no reboot, diag/display.txt written)"
-	exit 0
+	# A deploy in the same insert follows: the collect above already saved the PREVIOUS boot's logs
+	# (cpaac-live.log carries the last descriptor/playout), then the deploy replaces the bundle.
+	[ -f "$usb_root/deploy" ] && log "collect done - deploy follows in this insert" || exit 0
 fi
 
 if [ -f "$usb_root/uninstall" ]; then
