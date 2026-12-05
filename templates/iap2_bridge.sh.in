@@ -262,7 +262,8 @@ chan_mon(){
   while :; do
     a=$(wl_ chanspec | wlrep); c=$(wl_ chanim_mode | wlrep)
     s=$(iw dev wlan0 station dump 2>/dev/null | sed -n 's/^[[:space:]]*signal:[[:space:]]*\(.*\)/\1/p' | head -1)
-    echo "up $(cut -d' ' -f1 /proc/uptime) $(date '+%H:%M:%S' 2>/dev/null) chanspec=$a chanim_mode=$c apch=$(ap_chan) signal=${s:-?}" >> "$CHANMON" 2>/dev/null
+    r=$(iw dev wlan0 station dump 2>/dev/null | sed -n 's/^[[:space:]]*tx bitrate:[[:space:]]*\(.*\)/\1/p' | head -1)
+    echo "up $(cut -d' ' -f1 /proc/uptime) $(date '+%H:%M:%S' 2>/dev/null) chanspec=$a chanim_mode=$c apch=$(ap_chan) signal=${s:-?} rate=${r:-?}" >> "$CHANMON" 2>/dev/null
     [ "$(wc -c < "$CHANMON" 2>/dev/null || echo 0)" -gt 262144 ] && sed -i '1,1000d' "$CHANMON" 2>/dev/null
     sleep 5
   done

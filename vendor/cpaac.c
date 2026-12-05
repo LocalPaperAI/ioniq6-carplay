@@ -1832,6 +1832,19 @@ EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uin
 	} else if (latency != P.latency || rtp_ofs != P.rtp_ofs) {
 		L("playout (102): latency %d -> %d samples, rtp offset %d -> %d", P.latency, latency, P.rtp_ofs, rtp_ofs);
 		P.latency = latency, P.rtp_ofs = rtp_ofs;
+		/* A new 102 stream (music after a call/Siri, an app switch) recreates the audio path on the
+		 * SAME session object and puts the latency back to the sender's value: the one-shot override
+		 * from the session start is silently gone for the rest of the session (seen 2026-12-03:
+		 * 49920 -> 48000 at the post-call stream, 876 s). Re-arm when the receiver is back at the
+		 * sender latency; a deliberate different value is left alone. */
+		long extra_ms = 0;
+		int32_t sender = (int32_t)AT(s, 0x18f4);
+		if (!disabled() && sender > 0 && latency == sender && conf_get(MARGIN_CONF, "extra_ms", &extra_ms) && extra_ms > 0) {
+			uint32_t add = (uint32_t)((double)extra_ms * rate / 1000.0);
+			*(volatile uint32_t *)((char *)s + 0x1a10) = (uint32_t)latency + add;
+			L("playout (102): margin re-armed after the stream reset (+%ld ms), latency %d -> %u", extra_ms, latency, latency + add);
+			P.latency = latency = (int32_t)((uint32_t)latency + add);
+		}
 	}
 	if (P.reads) {
 		double gap = now - P.last;
