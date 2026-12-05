@@ -77,9 +77,11 @@ def main():
               f"backward {sum(1 for _, d in jumps if d < 0)}/{len(jumps)}")
         gaps = [b[0] - a[0] for a, b in zip(jumps, jumps[1:]) if b[0] - a[0] > 0.01]
         if gaps:
-            print(f"jump spacing: median {statistics.median(gaps):.1f} s"
-                  + ("  <- regular: a periodic task (dlt keeper 15 s, playout window 10 s), not the channel"
-                     if 0.15 < statistics.median(gaps) < 20 else "  <- bursty"))
+            m = statistics.median(gaps)
+            near = min((5, 10, 15, 30), key=lambda p: abs(m - p) / p)
+            tag = (f"  <- ~{near} s period: a periodic task (playout window 10 s, dlt keeper 15 s), not the channel"
+                   if abs(m - near) / near < 0.2 else "  <- bursty/irregular")
+            print(f"jump spacing: median {m:.1f} s{tag}")
 
     if windows:
         print("\n10 s windows (t, jumps): " + " ".join(f"{t:.0f}:{n}" for t, n in windows))
