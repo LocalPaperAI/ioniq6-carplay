@@ -315,6 +315,16 @@ if [ -f "$usb_root/sniff-off" ]; then
 	exit 0
 fi
 
+if [ -f "$usb_root/reboot" ] || [ -f "$usb_root/reboot-hu" ]; then
+	# Plain head-unit restart from the stick: no pinhole, and the boot service re-runs the bridge
+	# (iap2bt re-offers the AP credentials) exactly like a normal ignition cycle.
+	mv "$usb_root/reboot" "$usb_root/reboot.done" 2>/dev/null
+	mv "$usb_root/reboot-hu" "$usb_root/reboot-hu.done" 2>/dev/null
+	log "reboot marker: restarting the head unit (remove the stick while it reboots)"
+	reboot_hu
+	exit 0
+fi
+
 if [ -f "$usb_root/clear-smooth" ]; then
 	rm -f /rw_data/om/iap2/smooth.conf /run/iap2bt/cpaac.smooth
 	mv "$usb_root/clear-smooth" "$usb_root/clear-smooth.done" 2>/dev/null
