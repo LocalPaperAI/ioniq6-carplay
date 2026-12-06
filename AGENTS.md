@@ -44,13 +44,23 @@ done unless the logs on the stick say so.
    If OK, it deploys, sets autostart and reboots; remove the stick while it reboots.
 6. Pair the iPhone once over Bluetooth; the AP is `IONIQ6-CarPlay`. Verify `INSTALL.log`,
    `CONTROL.log`, `collected/`, `/rw_data/om/iap2-bridge-boot.log`, `iap2bt.log`, and the
-   screen/audio/Apple Maps TBT.
+   screen/audio/Apple Maps TBT. The audio must show, in the boot log,
+   `play-position mode: exact frames (default)` and `delay smoothing: default (500 ms)`, and in
+   `collected/cpaac-run.log` `glitches +0 (0 session)` with `frames: N reads exact` — nothing else
+   to configure.
 7. Known limits (do not promise these): **Waze** does not feed the iAP2 route guidance, so it has no
-   cluster/HUD TBT (Apple Maps and **Google Maps** do work, user-verified 2026-12-06); intermittent
-   audio: the pops are a millisecond-quantised play position and, worse, a post-call state where the
-   caller alternates ±18 ms; a reboot clears the latter, the shim de-jitter is **off** pending a
-   validated version (`docs/FINDINGS-2026-12-06.md`); no cluster now-playing in wireless; EV routing
-   and CarPlay Ultra are TODOs.
+   cluster/HUD TBT (Apple Maps and **Google Maps** do work, user-verified 2026-12-06); no cluster
+   now-playing in wireless; EV routing and CarPlay Ultra are TODOs.
+
+   Audio (fixed since 2026-12-06, `docs/fixAudio.md`): the OEM receiver derives the play position as
+   `samplesWritten - DeviceALSA::getDelay()`, `snd_pcm_delay` is quantised to whole milliseconds
+   (1008..1872 frames) and the delay swings 18 ms because the phone writes in bursts. The shim ships
+   two compiled defaults — `frames=1` (exact-frame timeline: the position advances by exactly what is
+   read, so it never steps backwards) and `ema_ms=500` (smoothed delay) — measured as 0 AirPlay
+   glitches and 0 sample-time jumps with unchanged margins. They are on with no configuration file.
+   A stream reset after a call re-anchors the timeline once (one `frames: anchor at ...` line), which
+   is expected. Revert per unit only to A/B: `frames=0` in `/rw_data/om/iap2/smooth.conf` or the live
+   `frames-off` marker; `ema_ms=0` in `delay.conf` or `delay-off` for the raw delay.
 8. Rollback: `./install.sh --uninstall /Volumes/<STICK>` and insert it; or the `disable-ap`
    marker; the pinhole as the last resort. Stock boot returns the home Wi-Fi + SSH.
 
