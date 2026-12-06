@@ -233,6 +233,25 @@ ap_start(){
   ip addr show wlan0 2>/dev/null | grep -q 'inet 10.42.0.1/' || ip addr add 10.42.0.1/24 dev wlan0 2>/dev/null
 }
 
+# --- ADAS indicator byte (opt-in, one value per boot) -------------------------------------------
+# $OM/iap2/lane_default = 0..4 sends the documented SetCANMicomRecv frame for CAN id 0x04AE once per
+# boot (0 release, 1 off, 2 warning, 3 assist, 4 information). The micom daemon checks the caller's
+# program identity, so busctl runs under an allowed name. Absent file = nothing sent.
+lane_send(){
+  v=$(sed -n 's/^[[:space:]]*\([0-4]\)[[:space:]]*$/\(\1\)/p' "$OM/iap2/lane_default" 2>/dev/null | head -1)
+  [ -n "$v" ] || return 0
+  if ! cp /usr/bin/busctl /tmp/AppHomeScreen 2>/dev/null || ! chmod 755 /tmp/AppHomeScreen; then
+    L "lane: cannot stage busctl - nothing sent"; return 1
+  fi
+  if /tmp/AppHomeScreen call com.lge.car.micom /Can com.lge.car.micom.can SetCANMicomRecv \
+       ay 11 4 174 8 0 2 8 32 0 0 0 "$v" >/dev/null 2>&1; then
+    L "lane: ADAS indicator byte -> $v (micom accepted)"
+  else
+    L "lane: ADAS indicator byte -> $v FAILED"
+  fi
+  rm -f /tmp/AppHomeScreen
+}
+
 # Wi-Fi power saving adds latency to every frame the phone sends; turn it off where the driver lets us.
 power_save_off(){
   iw dev wlan0 set power_save off 2>>"$LOG"
@@ -954,7 +973,7 @@ connect_early=30"
     stop_bridge; sleep 1; write_conf; printf '%s\n' "$BOOT_CONNECT" >> "$CONF"; append_extra_boot; start_iap2bt
   fi
   dhcp_up
-  if boot_check; then L "came up: start at boot OK"; ap_on_air && { sed '/^connect_early=/d; /^connect_after_bt=/d' "$CONF" > "$CONF.save" && mv "$CONF.save" "$CONF"; boot_cache_save; }
+  if boot_check; then L "came up: start at boot OK"; lane_send; ap_on_air && { sed '/^connect_early=/d; /^connect_after_bt=/d' "$CONF" > "$CONF.save" && mv "$CONF.save" "$CONF"; boot_cache_save; }
   else L "did NOT fully come up (boot $(cat "$TRIAL" 2>/dev/null) without; after 2 the next boot starts stock)"; fi
   [ -f "$OM/iap2/once" ] && { rm -f "$OM/iap2/once"; L "one-shot boot: bridge applied early once (autostart untouched)"; }
   cp "$0" "$B/iap2_bridge.sh" 2>/dev/null

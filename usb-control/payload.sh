@@ -126,7 +126,8 @@ if [ -f "$usb_root/collect" ]; then
 	log "collect done (no reboot, diag/display.txt written)"
 	# A deploy in the same insert follows: the collect above already saved the PREVIOUS boot's logs
 	# (cpaac-live.log carries the last descriptor/playout), then the deploy replaces the bundle.
-	[ -f "$usb_root/deploy" ] && log "collect done - deploy follows in this insert" || exit 0
+	[ -f "$usb_root/deploy" ] && log "collect done - deploy follows in this insert"
+	# fall through: an ADAS marker in the same insert runs next (the lane block exits when it acts)
 fi
 
 # --- ADAS indicator byte through the micom (opt-in, one shot per insert) -------------------
@@ -184,7 +185,7 @@ if [ -f "$usb_root/deploy" ] && [ -d "$usb_root/iap2" ]; then
 			log "deploy: missing $f"
 		fi
 	done
-	for f in display.conf margin.conf alsa.conf extra.conf nosniff chanim_off; do
+	for f in display.conf margin.conf alsa.conf extra.conf nosniff chanim_off lane_default; do
 		[ -f "$usb_root/iap2/$f" ] || continue
 		if [ "$f" = display.conf ] && [ ! -s "$usb_root/iap2/$f" ]; then
 			log "deploy: iap2/display.conf is empty - keeping the unit's override (marker clear-display removes it)"
