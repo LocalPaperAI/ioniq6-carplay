@@ -216,6 +216,30 @@ if [ -f "$usb_root/delay-off" ] || [ -f "$usb_root/delay-on" ]; then
 	exit 0
 fi
 
+# --- finalize: make the audio fix the permanent state, and dump the evidence ------------------
+# Normalises the persistent config to the compiled defaults (exact-frame timeline on, delay
+# smoothing 500 ms), re-arms the boot autostart, and writes what the unit actually boots with.
+if [ -f "$usb_root/finalize" ]; then
+	O="$usb_root/finalize-out"; rm -rf "$O"; mkdir -p "$O"
+	{
+		echo "== boot log (this boot)"; grep -aE 'media audio fix|shim bound|play-position|delay smoothing|preflight|failed' /run/iap2bt/iap2-bridge-boot.log 2>&1 | head -12
+		echo "== persistent shim"; sha256sum /rw_data/om/iap2/libcpaac.so 2>&1
+		echo "== bound framework file"; sha256sum /app/lib/libCarPlayAppFramework.so 2>&1
+		echo "== genuine framework"; sha256sum /rw_data/om/a/libCarPlayAppFramework.real.so 2>&1
+		echo "== unit"; ls -l /etc/systemd/system/om-iap2-boot.service /etc/systemd/system/multi-user.target.wants/om-iap2-boot.service 2>&1
+		echo "== enabled"; systemctl is-enabled om-iap2-boot.service 2>&1
+		echo "== autostart / trial"; ls -l /rw_data/om/iap2/autostart /rw_data/om/iap2/boot.trial 2>&1; echo -n "trial="; cat /rw_data/om/iap2/boot.trial 2>&1
+		echo "== config"; for f in /rw_data/om/iap2/*.conf; do [ -f "$f" ] && { echo "-- $f"; cat "$f"; }; done 2>&1
+	} > "$O/state.txt" 2>&1
+	rm -f /rw_data/om/iap2/smooth.conf /rw_data/om/iap2/delay.conf
+	: > /rw_data/om/iap2/autostart
+	echo 0 > /rw_data/om/iap2/boot.trial
+	systemctl enable om-iap2-boot.service >/dev/null 2>&1
+	log "finalize: config reset to the compiled defaults (exact frames, delay 500 ms), autostart re-armed, trial 0"
+	log "finalize: state written to $O/state.txt"
+	mv "$usb_root/finalize" "$usb_root/finalize.done" 2>/dev/null
+fi
+
 # --- probe-ui2: how the launcher enumerates apps (read-only) -------------------------------
 if [ -f "$usb_root/probe-ui2" ]; then
 	O="$usb_root/probe-ui2-out"; rm -rf "$O"; mkdir -p "$O"
