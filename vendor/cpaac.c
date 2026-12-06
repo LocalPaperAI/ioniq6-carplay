@@ -88,6 +88,7 @@
 #define MARGIN_CONF CPAAC_RUNDIR "/cpaac.margin"
 #define SMOOTH_CONF CPAAC_RUNDIR "/cpaac.smooth"
 #define DELAY_CONF  CPAAC_RUNDIR "/cpaac.delay"
+#define FRAMES_DEFAULT 1 /* exact-frame timeline: measured 0 AirPlay glitches, 0 sample-time jumps (2026-12-06) */
 #define DELAY_DEFAULT_MS 500 /* the delay moves in whole ms (1008..1872 frames seen): smooth it by default */
 /* the decoded PCM of 48 kHz Opus streams (ringtone, alerts, prompts; calls are 16/24 kHz unless
  * cpaac.opus48) goes to cpaac-<n>.wav, n 1-4 in turn, the first WAV_SECONDS of each */
@@ -1910,9 +1911,9 @@ EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uin
 	 * frames, so the caller's own value moves by +-1 frame tens of times a second and the AirPlay glitch
 	 * counter counts every one of them. Anchors on the caller's value at start/stream reset, and slews
 	 * +-2 frames per read (about 4 ms/s) when it drifts more than 20 ms, so it cannot run away. */
-	long fm = 0;
-	if (type == 102 && session && P.rate && P.bpf && !disabled() &&
-	    conf_get(SMOOTH_CONF, "frames", &fm) && fm != 0) {
+	long fm = FRAMES_DEFAULT;
+	if (conf_get(SMOOTH_CONF, "frames", &fm) && fm == 0) fm = 0;
+	if (type == 102 && session && P.rate && P.bpf && !disabled() && fm != 0) {
 		uint32_t nframes = (uint32_t)(len / P.bpf);
 		int32_t dev = (int32_t)(P.exact - sample_time);
 		if (!P.exact_valid || dev > 4800 || dev < -4800) {

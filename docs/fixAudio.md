@@ -13,7 +13,7 @@ and what the definitive fix still needs. Read with `docs/FINDINGS-2026-12-06.md`
   late.
 - **Deployed now:** the shim injects a monotone position advanced by the read length, clamped at
   **3 ms**, and only in the regime where the caller's step equals the read length (regime guard).
-  Shim `2b4f509e…` (delay smoothing on by default, `ema_ms=500`) with the position de-jitter **off** (`cpaac.smooth max_ms=0`), commit `d424a02`/next. Root cause and mechanics below. The user rates the result "nearly
+  Shim `05adbf2f…`: **exact-frame timeline on by default** (`cpaac.smooth frames=1`, `frames=0` reverts), delay smoothing 500 ms. Measured: AirPlay glitches 0/session, sample-time jumps 0, margins unchanged. Root cause and mechanics below. The user rates the result "nearly
   perfect with minimal glitches" (6.5 jumps/10 s, against 45 at baseline).
 - **Not the definitive fix.** A second failure state exists (±18 ms alternation after a phone call,
   cleared by a reboot), and the residual 8–17 ms reads are not smoothed. The definitive route is to
@@ -112,7 +112,8 @@ own). It is not compensation, it removes a real scheduling defect.
 
 | item | value |
 |---|---|
-| shim shipped | `2b4f509e041abeb21014dfb0e91148e2a11b7a4d43a5317d5da2a78ed5cd570c` (+ the 500 ms default build) |
+| shim shipped | `05adbf2f926eeaaaeab3fdb49750bef0f4c353022085cf1abe7393107506f40b` |
+| play position | `cpaac.smooth frames=1` default (exact frames); `frames=0` = the caller's value |
 | delay smoothing | `cpaac.delay ema_ms=500` default; `0` = raw `snd_pcm_delay` |
 | commit | `f7b8a3c` (frame-counted de-jitter + regime guard, `SMOOTH_DEFAULT_MS 3`) |
 | rejected | `13c6f81a…` (default-on, broke after reset), `2044f7b6…` (learned cadence, bimodal steps) |
@@ -133,3 +134,18 @@ it resynced on every callback in the swinging regime (6,955 resyncs / 90 s = the
 Measured after the fix: 116 position jumps / 80 s, all 0.0 ms (5 at 0.1 ms), margins 625/830/1048 ms,
 0 underruns; 112 glitch-counter increments — one per sub-0.1 ms adjustment, i.e. the counter counts
 corrections, not audible defects. User: "now it seems perfect".
+
+#### The exact-frame timeline (shipped)
+
+Smoothing the delay removed the 1 ms / 18 ms steps but left the *rounding*: the returned delay is an
+integer frame count, so it flips by +-1 frame, and the caller's position (`samplesWritten - delay`)
+then steps **backwards** by 1 frame ~73 times a second. The AirPlay glitch counter counts every one
+(measured 728 / 10 s), and it is audible as fine crackle.
+
+`cpaac.smooth frames=1` (default since `05adbf2f`) ignores the caller's step and hands the receiver a
+position that advances by exactly the frames delivered (`used = exact; exact += frames`). It anchors
+on the caller's value at the first read and on any stream reset, and slews +-2 frames/read (~4 ms/s)
+if it drifts more than 20 ms, so it cannot run away.
+
+Measured on the car: **glitches +0 (0 session), 0 sample-time jumps**, per-read deviation ~2 ms,
+0 slews, 1-2 anchors, margins 628/838/1068 ms, 0 underruns. User: "no defects".
