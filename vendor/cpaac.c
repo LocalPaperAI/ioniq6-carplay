@@ -1840,6 +1840,7 @@ static struct {
 	int32_t margin_min, margin_max, latency, rtp_ofs;
 	uint32_t reads, short_reads, jumps, next_sample, glitches, win_frames, last_newest;
 	uint32_t sm_n, sm_resync, smooth_next, asked_prev, rate, bpf, sm_mismatch;
+	uint32_t exact, fm_n, fm_resets, fm_slew, exact_valid; double fm_sum;
 	int smooth_valid;
 	uint64_t last_host; int have_host;
 	void *session;
@@ -1879,6 +1880,10 @@ static void playout_line(const void *s, uint32_t rate, double now)
 	long dlyret = DLY.returned; uint32_t dlyn = DLY.n; double dlyema = DLY.ema;
 	DLY.n = 0;
 	pthread_mutex_unlock(&DLY.mu);
+	if (P.fm_n || P.fm_resets) {
+		L("frames: %u reads exact (%+.1f ms net, %u slews), %u anchors", P.fm_n, P.fm_sum, P.fm_slew, P.fm_resets);
+		P.fm_n = P.fm_slew = P.fm_resets = 0, P.fm_sum = 0;
+	}
 	if (dlyn) L("alsa delay: smoothed %u calls -> %ld frames last (ema %.0f)", dlyn, dlyret, dlyema);
 	if (avn) L("alsa avail: n=%u frames min %ld / max %ld / last %ld", avn, avmin, avmax, avlast);
 	if (P.sm_n || P.sm_resync)
@@ -1900,6 +1905,27 @@ EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uin
 	 * With cpaac.smooth max_ms=N, ask for our own monotone position instead, as long as the caller's
 	 * request is within N ms of it; a bigger deviation resyncs to the caller. Off unless configured. */
 	uint32_t used = sample_time;
+	/* Optional exact-frame timeline (cpaac.smooth frames=1): give the receiver a position that advances
+	 * by exactly the frames handed over, so it never steps backwards. The delay is rounded to whole
+	 * frames, so the caller's own value moves by +-1 frame tens of times a second and the AirPlay glitch
+	 * counter counts every one of them. Anchors on the caller's value at start/stream reset, and slews
+	 * +-2 frames per read (about 4 ms/s) when it drifts more than 20 ms, so it cannot run away. */
+	long fm = 0;
+	if (type == 102 && session && P.rate && P.bpf && !disabled() &&
+	    conf_get(SMOOTH_CONF, "frames", &fm) && fm != 0) {
+		uint32_t nframes = (uint32_t)(len / P.bpf);
+		int32_t dev = (int32_t)(P.exact - sample_time);
+		if (!P.exact_valid || dev > 4800 || dev < -4800) {
+			P.fm_resets++;
+			if (P.fm_resets <= 6) L("frames: anchor at %u (dev %+d)", sample_time, dev);
+		} else {
+			used = P.exact;
+			if (dev > 1200) { P.exact -= 2; P.fm_slew++; }
+			else if (dev < -1200) { P.exact += 2; P.fm_slew++; }
+			P.fm_n++, P.fm_sum += (double)dev * 1000.0 / P.rate;
+		}
+		P.exact = used + nframes, P.exact_valid = 1;
+	}
 	if (type == 102 && session && P.rate && P.bpf && P.smooth_valid && !disabled()) {
 		int32_t step = (int32_t)(sample_time - P.asked_prev);
 		uint32_t nframes = (uint32_t)(len / P.bpf);

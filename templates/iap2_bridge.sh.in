@@ -622,7 +622,7 @@ audio_bind(){
   if [ -n "$ssrc" ]; then cp "$ssrc" "$R/cpaac.smooth"; chmod 666 "$R/cpaac.smooth"; chsmack -a '*' "$R/cpaac.smooth" 2>/dev/null
     L "play-position de-jitter from $ssrc: $(tr '\n' ' ' < "$R/cpaac.smooth")"
   else
-    L "play-position de-jitter: shim default (3 ms; cpaac.smooth max_ms overrides, 0 turns it off)"
+    L "play-position mode: exact frames (cpaac.smooth frames=1; the position advances by what is read)"
   fi
   # delay smoothing (the position is samplesWritten - getDelay, and the delay moves in whole ms)
   dsrc=""; [ -f "$OM/iap2/delay.conf" ] && dsrc="$OM/iap2/delay.conf"

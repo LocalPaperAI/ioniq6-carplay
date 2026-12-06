@@ -191,6 +191,19 @@ fi
 # --- delay smoothing, live (no reboot) -----------------------------------------------------
 # The caller's position is samplesWritten - snd_pcm_delay(), and that delay moves in whole ms; the
 # shim can return a smoothed one (cpaac.delay ema_ms). delay-off = real value, delay-on = 500 ms.
+# frames-on/off: exact-frame timeline (cpaac.smooth frames=1), live.
+if [ -f "$usb_root/frames-on" ] || [ -f "$usb_root/frames-off" ]; then
+	if [ -f "$usb_root/frames-on" ]; then FV=1; else FV=0; fi
+	mkdir -p /rw_data/om/iap2 /run/iap2bt
+	printf 'max_ms=0\nframes=%s\n' "$FV" > /rw_data/om/iap2/smooth.conf
+	cp /rw_data/om/iap2/smooth.conf /run/iap2bt/cpaac.smooth
+	chmod 666 /run/iap2bt/cpaac.smooth 2>/dev/null
+	chsmack -a '*' /run/iap2bt/cpaac.smooth 2>/dev/null
+	log "frames: $FV written live (run + persistent); shim reads: '$(cat /run/iap2bt/cpaac.smooth 2>&1 | tr '\n' ' ')'"
+	for m in frames-on frames-off; do mv "$usb_root/$m" "$usb_root/$m.done" 2>/dev/null; done
+	exit 0
+fi
+
 if [ -f "$usb_root/delay-off" ] || [ -f "$usb_root/delay-on" ]; then
 	if [ -f "$usb_root/delay-off" ]; then DV=0; else DV=500; fi
 	mkdir -p /rw_data/om/iap2 /run/iap2bt
