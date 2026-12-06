@@ -25,8 +25,9 @@ Wireless CarPlay starts at boot; media audio from the speakers; Apple Maps turn-
 cluster + HUD (`hud_tty=/dev/ttyS1`); display scale matches wired (DPI fixed); USB
 install/uninstall with the preflight gate; `collect`/`sniff-*`/`hud-demo` markers.
 
-Known limitations (not this task): Waze/Google Maps cluster TBT needs a receiver-side tap (the
-iAP2 guidance is the Apple Maps/system path); EV routing and CarPlay Ultra are TODOs.
+Known limitations (not this task): **Waze** has no cluster/HUD TBT — it does not feed the iAP2
+guidance channel; Apple Maps and Google Maps do (user-verified 2026-12-06). EV routing and CarPlay
+Ultra are TODOs.
 
 ## Current audio setup (verify, do not assume)
 

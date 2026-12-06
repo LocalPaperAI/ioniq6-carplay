@@ -45,9 +45,10 @@ done unless the logs on the stick say so.
 6. Pair the iPhone once over Bluetooth; the AP is `IONIQ6-CarPlay`. Verify `INSTALL.log`,
    `CONTROL.log`, `collected/`, `/rw_data/om/iap2-bridge-boot.log`, `iap2bt.log`, and the
    screen/audio/Apple Maps TBT.
-7. Known limits (do not promise these): Waze/Google Maps cluster/HUD TBT is not available (the
-   iAP2 guidance is the Apple Maps/system path); intermittent audio pops (channel/CIM work in
-   progress); no cluster now-playing in wireless; EV routing and CarPlay Ultra are TODOs.
+7. Known limits (do not promise these): **Waze** does not feed the iAP2 route guidance, so it has no
+   cluster/HUD TBT (Apple Maps and **Google Maps** do work, user-verified 2026-12-06); intermittent
+   audio pops (root cause open); no cluster now-playing in wireless; EV routing and CarPlay Ultra
+   are TODOs.
 8. Rollback: `./install.sh --uninstall /Volumes/<STICK>` and insert it; or the `disable-ap`
    marker; the pinhole as the last resort. Stock boot returns the home Wi-Fi + SSH.
 
