@@ -260,6 +260,7 @@ CAPEOF
 	setsid /tmp/capture-settings.sh "$SES" >/dev/null 2>&1 &
 	echo $! > /rw_data/om/settings-capture.pid
 	log "capture-settings: recording session+system bus for 100 s - change the setting on screen now"
+	: > "$usb_root/collect"   # armed: the next insert takes the logs
 	mv "$usb_root/capture-settings" "$usb_root/capture-settings.done" 2>/dev/null
 fi
 
