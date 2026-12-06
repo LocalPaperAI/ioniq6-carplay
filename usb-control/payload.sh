@@ -82,6 +82,37 @@ if [ -f "$usb_root/capture-cluster" ]; then
 	fi
 fi
 
+# --- pull the receiver binaries for offline RE (no SSH) -------------------------------------
+# Copies the media framework (where the play position is computed), libAirPlay, the launcher and a
+# manifest of /app/lib, so the position arithmetic can be reversed on the Mac. No reboot.
+if [ -f "$usb_root/pull-libs" ]; then
+	OUT="$usb_root/libtake"
+	rm -rf "$OUT"; mkdir -p "$OUT"
+	C="cp -Lf"
+	[ -f /app/bin/AppProjection ] && $C /app/bin/AppProjection "$OUT"/ 2>/dev/null && log "libtake: AppProjection"
+	for f in /app/lib/libCarPlayMediaFramework.so /app/lib/libAirPlay.so /app/lib/libCarPlayAppFramework.so; do
+		[ -f "$f" ] && $C "$f" "$OUT"/ && log "libtake: $(basename "$f")"
+	done
+	# the genuine framework, when the bridge has it bound over /app/lib
+	[ -f /rw_data/om/a/libCarPlayAppFramework.real.so ] && $C /rw_data/om/a/libCarPlayAppFramework.real.so "$OUT"/libCarPlayAppFramework.real.so && log "libtake: genuine framework copy"
+	for f in /app/lib/*CarPlay*.so* /app/lib/*AirPlay*.so* /app/lib/*Media*.so* /app/lib/*Audio*.so* /app/lib/libasound*; do
+		[ -f "$f" ] && [ ! -f "$OUT/$(basename "$f")" ] && $C "$f" "$OUT"/ 2>/dev/null
+	done
+	{
+		echo "== uname =="; uname -a
+		echo "== cpu =="; head -20 /proc/cpuinfo 2>/dev/null
+		echo "== /app/lib =="; ls -l /app/lib 2>/dev/null
+		echo "== /app/bin (carplay/projection) =="; ls -l /app/bin 2>/dev/null | grep -iE 'projection|carplay|airplay|media|audio'
+		echo "== ldd AppProjection =="; ldd /app/bin/AppProjection 2>&1
+		echo "== carplay.conf =="; cat /etc/carplay.conf 2>/dev/null
+		echo "== ld.so.preload / env =="; cat /etc/ld.so.preload 2>/dev/null
+	} > "$OUT/manifest.txt" 2>&1
+	( cd "$OUT" && sha256sum * > SHA256SUMS 2>/dev/null )
+	mv "$usb_root/pull-libs" "$usb_root/pull-libs.done" 2>/dev/null
+	log "libtake done: $(ls "$OUT" | wc -l) files, $(du -sk "$OUT" | cut -f1) KB"
+	exit 0
+fi
+
 if [ -f "$usb_root/collect" ] || [ -f "$usb_root/collect-keep" ]; then
 	# repeated collects must not overwrite each other: keep the previous set aside
 	[ -d "$usb_root/collected" ] && mv "$usb_root/collected" "$usb_root/collected-prev"
