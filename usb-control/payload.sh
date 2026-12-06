@@ -130,6 +130,27 @@ if [ -f "$usb_root/collect" ]; then
 	# fall through: an ADAS marker in the same insert runs next (the lane block exits when it acts)
 fi
 
+# --- audio-thread priority A/B (opt-in, no reboot) -----------------------------------------
+# The 102 read thread is the one that logs `jump: ... tid N`; its wake-up cadence is what the
+# play position follows, so this A/B raises it to SCHED_FIFO 30 (rt-on) or back to normal (rt-off).
+# rt-on also re-arms a collect marker: insert once to apply, play, insert again to collect after.
+if [ -f "$usb_root/rt-on" ] || [ -f "$usb_root/rt-off" ]; then
+	tid=$(grep -a 'jump: sample' /run/iap2bt/cpaac.log 2>/dev/null | tail -1 | sed -n 's/.*tid \([0-9]*\).*/\1/p')
+	[ -n "$tid" ] || tid=$(grep -a 'decode ran on tid' /run/iap2bt/cpaac.log 2>/dev/null | tail -1 | sed -n 's/.*tid \([0-9]*\).*/\1/p')
+	if [ -z "$tid" ]; then
+		log "rt: no audio thread tid in cpaac.log yet (play something first) - marker kept"
+	elif ! command -v chrt >/dev/null 2>&1; then
+		log "rt: chrt not present on the unit - cannot change the scheduler"
+	else
+		if [ -f "$usb_root/rt-on" ]; then chrt -f -p 30 "$tid" 2>/dev/null; else chrt -o -p 0 "$tid" 2>/dev/null; fi
+		log "rt: $( [ -f "$usb_root/rt-on" ] && echo FIFO-30 || echo other-0 ) on tid $tid up $(cut -d' ' -f1 /proc/uptime) -> $(chrt -p "$tid" 2>&1 | tr '\n' ' ')"
+		mv "$usb_root/rt-on" "$usb_root/rt-on.done" 2>/dev/null
+		mv "$usb_root/rt-off" "$usb_root/rt-off.done" 2>/dev/null
+		[ -f "$usb_root/rt-on.done" ] && : > "$usb_root/collect" && log "rt: a collect marker is armed for the next insert"
+	fi
+	exit 0
+fi
+
 # --- ADAS indicator byte through the micom (opt-in, one shot per insert) -------------------
 # Implements the documented SetCANMicomRecv frame for CAN id 0x04AE, last data byte n:
 #   0 = release, 1 = off, 2 = warning, 3 = assist, 4 = information
