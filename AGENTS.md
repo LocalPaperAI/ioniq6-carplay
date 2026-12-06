@@ -45,7 +45,7 @@ done unless the logs on the stick say so.
 6. Pair the iPhone once over Bluetooth; the AP is `IONIQ6-CarPlay`. Verify `INSTALL.log`,
    `CONTROL.log`, `collected/`, `/rw_data/om/iap2-bridge-boot.log`, `iap2bt.log`, and the
    screen/audio/Apple Maps TBT. The audio must show, in the boot log,
-   `play-position mode: exact frames (default)` and `delay smoothing: default (500 ms)`, and in
+   `play-position mode: exact frames` and `delay smoothing: default`, and in
    `collected/cpaac-run.log` `glitches +0 (0 session)` with `frames: N reads exact` — nothing else
    to configure.
 7. Known limits (do not promise these): **Waze** does not feed the iAP2 route guidance, so it has no
