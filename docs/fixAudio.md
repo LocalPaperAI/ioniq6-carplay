@@ -13,7 +13,7 @@ and what the definitive fix still needs. Read with `docs/FINDINGS-2026-12-06.md`
   late.
 - **Deployed now:** the shim injects a monotone position advanced by the read length, clamped at
   **3 ms**, and only in the regime where the caller's step equals the read length (regime guard).
-  Shim `36a87513…`, commit `f7b8a3c`, `cpaac.smooth max_ms=3`. The user rates the result "nearly
+  Shim `2b4f509e…` (delay smoothing on by default, `ema_ms=500`) with the position de-jitter **off** (`cpaac.smooth max_ms=0`), commit `d424a02`/next. Root cause and mechanics below. The user rates the result "nearly
   perfect with minimal glitches" (6.5 jumps/10 s, against 45 at baseline).
 - **Not the definitive fix.** A second failure state exists (±18 ms alternation after a phone call,
   cleared by a reboot), and the residual 8–17 ms reads are not smoothed. The definitive route is to
@@ -112,7 +112,24 @@ own). It is not compensation, it removes a real scheduling defect.
 
 | item | value |
 |---|---|
-| shim shipped | `36a875132d72a7bc994f0f724b5cc3b3ca7dbdcb52d2f5f22106d9a242eb5166` |
+| shim shipped | `2b4f509e041abeb21014dfb0e91148e2a11b7a4d43a5317d5da2a78ed5cd570c` (+ the 500 ms default build) |
+| delay smoothing | `cpaac.delay ema_ms=500` default; `0` = raw `snd_pcm_delay` |
 | commit | `f7b8a3c` (frame-counted de-jitter + regime guard, `SMOOTH_DEFAULT_MS 3`) |
 | rejected | `13c6f81a…` (default-on, broke after reset), `2044f7b6…` (learned cadence, bimodal steps) |
 | evidence | `docs/FINDINGS-2026-12-06.md`, `diagnostics/`, stick sets `collected-*` |
+
+### 2026-12-06 — delay smoothing is the fix (the position was never the problem)
+
+RE result: the caller computes the play position as `samplesWritten - DeviceALSA::getDelay()`
+(single call site `libAirPlay 0xaa4d`, `getDelay 0x1adb2` = `snd_pcm_status` + `snd_pcm_delay`).
+Measured: `snd_pcm_delay` returns **only multiples of 48 frames** (18,002/18,002 calls, 1008..1872
+frames = 21..39 ms, an 18 ms swing because the phone writes in bursts) — so the position steps by
+1 ms and by up to 18 ms, and the AirPlay glitch counter counts every step.
+
+Fix: return a smoothed delay (`cpaac.delay ema_ms=500`, now the default; `0` = raw). The shim's own
+position de-jitter is then unnecessary and stays **off** (`cpaac.smooth max_ms=0`): with a 3 ms clamp
+it resynced on every callback in the swinging regime (6,955 resyncs / 90 s = the heavy crackle).
+
+Measured after the fix: 116 position jumps / 80 s, all 0.0 ms (5 at 0.1 ms), margins 625/830/1048 ms,
+0 underruns; 112 glitch-counter increments — one per sub-0.1 ms adjustment, i.e. the counter counts
+corrections, not audible defects. User: "now it seems perfect".

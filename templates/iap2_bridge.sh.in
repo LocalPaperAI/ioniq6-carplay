@@ -630,7 +630,7 @@ audio_bind(){
   if [ -n "$dsrc" ] && [ -s "$dsrc" ]; then cp "$dsrc" "$R/cpaac.delay"; chmod 666 "$R/cpaac.delay"; chsmack -a '*' "$R/cpaac.delay" 2>/dev/null
     L "delay smoothing from $dsrc: $(tr '\n' ' ' < "$R/cpaac.delay")"
   else
-    L "delay smoothing: off (no delay.conf; the delay is used as snd_pcm_delay returns it)"
+    L "delay smoothing: default (500 ms; cpaac.delay ema_ms overrides, 0 uses the raw snd_pcm_delay)"
   fi
   mount --bind "$A/libcpaac.so" "$FW" 2>>"$LOG" || { L "media audio fix: bind FAILED - skipped"; return 1; }
   L "media audio fix: shim bound over $FW, genuine framework copy at $CPAAC_REAL"

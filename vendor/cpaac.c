@@ -88,6 +88,7 @@
 #define MARGIN_CONF CPAAC_RUNDIR "/cpaac.margin"
 #define SMOOTH_CONF CPAAC_RUNDIR "/cpaac.smooth"
 #define DELAY_CONF  CPAAC_RUNDIR "/cpaac.delay"
+#define DELAY_DEFAULT_MS 500 /* the delay moves in whole ms (1008..1872 frames seen): smooth it by default */
 /* the decoded PCM of 48 kHz Opus streams (ringtone, alerts, prompts; calls are 16/24 kHz unless
  * cpaac.opus48) goes to cpaac-<n>.wav, n 1-4 in turn, the first WAV_SECONDS of each */
 #define WAV_DIR CPAAC_RUNDIR
@@ -1771,8 +1772,9 @@ EXPORT long snd_pcm_delay(void *pcm, long *delayp)
 		 * (1008..1872 frames seen, all multiples of 48) because the writes arrive in bursts. Smoothing
 		 * the delay makes that position continuous without inventing a timeline. cpaac.delay ema_ms=N
 		 * turns it on (N = time constant), absent or 0 = return the real value. */
-		long ema_ms = 0;
-		if (!disabled() && conf_get(DELAY_CONF, "ema_ms", &ema_ms) && ema_ms > 0) {
+		long ema_ms = DELAY_DEFAULT_MS;
+		if (conf_get(DELAY_CONF, "ema_ms", &ema_ms) && ema_ms < 0) ema_ms = 0;
+		if (!disabled() && ema_ms > 0) {
 			double now = mono_ms(), alpha;
 			pthread_mutex_lock(&DLY.mu);
 			if (!DLY.init) { DLY.ema = (double)v; DLY.init = 1; alpha = 1.0; }
