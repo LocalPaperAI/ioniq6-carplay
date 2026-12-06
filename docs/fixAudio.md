@@ -77,6 +77,13 @@ Measured on the car, with both on and no other smoothing:
 | underruns (below zero) | 0 | 0 |
 | per-read deviation | ±3 ms clamp, resyncs | ~2 ms, 0 slews, 1–2 anchors |
 
+Two code defects in the first version (found 2026-12-06, fixed in `dbc4d8ba`): the slew wrote
+`P.exact`, which `P.exact = used + nframes` then overwrote, so it never ran and drift was only
+corrected by the 100 ms anchor; and `SMOOTH_DEFAULT_MS` was still 3, so on a boot without
+`smooth.conf` the legacy clamp ran *after* the frames block and could override its position. Now the
+slew lands on `used`, the legacy clamp defaults to off and is skipped while frames mode is active, and
+the threshold is documented as 1200 frames (25 ms).
+
 A stream reset (music after a call/Siri, an app switch) re-anchors once — one `frames: anchor at …`
 line in the log — and continues at 0 glitches.
 
