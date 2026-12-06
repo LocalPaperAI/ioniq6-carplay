@@ -599,7 +599,7 @@ audio_bind(){
   write_ids
   # runtime fix candidates: display descriptor override (DPI) and playout margin (pops), taken
   # from the persistent path first, then from the stick (files land in /run, tmpfs)
-  rm -f "$R/cpaac.display" "$R/cpaac.margin" "$R/cpaac.alsa" "$R/cpaac.smooth"
+  rm -f "$R/cpaac.display" "$R/cpaac.margin" "$R/cpaac.alsa" "$R/cpaac.smooth" "$R/cpaac.delay"
   dsrc=""; [ -f "$OM/iap2/display.conf" ] && dsrc="$OM/iap2/display.conf"
   [ -n "$dsrc" ] || for m in $(usb_mounts); do [ -f "$m/iap2_display.conf" ] && { dsrc="$m/iap2_display.conf"; break; }; done
   [ -n "$dsrc" ] && [ ! -s "$dsrc" ] && { L "display override: $dsrc is EMPTY - ignored (the framework default is 243x91, the panel is 292x110)"; dsrc=""; }
@@ -623,6 +623,14 @@ audio_bind(){
     L "play-position de-jitter from $ssrc: $(tr '\n' ' ' < "$R/cpaac.smooth")"
   else
     L "play-position de-jitter: shim default (3 ms; cpaac.smooth max_ms overrides, 0 turns it off)"
+  fi
+  # delay smoothing (the position is samplesWritten - getDelay, and the delay moves in whole ms)
+  dsrc=""; [ -f "$OM/iap2/delay.conf" ] && dsrc="$OM/iap2/delay.conf"
+  [ -n "$dsrc" ] || for m in $(usb_mounts); do [ -f "$m/iap2_delay.conf" ] && { dsrc="$m/iap2_delay.conf"; break; }; done
+  if [ -n "$dsrc" ] && [ -s "$dsrc" ]; then cp "$dsrc" "$R/cpaac.delay"; chmod 666 "$R/cpaac.delay"; chsmack -a '*' "$R/cpaac.delay" 2>/dev/null
+    L "delay smoothing from $dsrc: $(tr '\n' ' ' < "$R/cpaac.delay")"
+  else
+    L "delay smoothing: off (no delay.conf; the delay is used as snd_pcm_delay returns it)"
   fi
   mount --bind "$A/libcpaac.so" "$FW" 2>>"$LOG" || { L "media audio fix: bind FAILED - skipped"; return 1; }
   L "media audio fix: shim bound over $FW, genuine framework copy at $CPAAC_REAL"

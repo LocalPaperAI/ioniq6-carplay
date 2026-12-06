@@ -188,6 +188,21 @@ if [ -f "$usb_root/rt-on" ] || [ -f "$usb_root/rt-off" ]; then
 	exit 0
 fi
 
+# --- delay smoothing, live (no reboot) -----------------------------------------------------
+# The caller's position is samplesWritten - snd_pcm_delay(), and that delay moves in whole ms; the
+# shim can return a smoothed one (cpaac.delay ema_ms). delay-off = real value, delay-on = 500 ms.
+if [ -f "$usb_root/delay-off" ] || [ -f "$usb_root/delay-on" ]; then
+	if [ -f "$usb_root/delay-off" ]; then DV=0; else DV=500; fi
+	mkdir -p /rw_data/om/iap2 /run/iap2bt
+	printf 'ema_ms=%s\n' "$DV" > /rw_data/om/iap2/delay.conf
+	printf 'ema_ms=%s\n' "$DV" > /run/iap2bt/cpaac.delay
+	chmod 666 /run/iap2bt/cpaac.delay 2>/dev/null
+	chsmack -a '*' /run/iap2bt/cpaac.delay 2>/dev/null
+	log "delay: ema_ms=$DV written live (run + persistent); shim reads: '$(cat /run/iap2bt/cpaac.delay 2>&1 | tr -d '\n')'"
+	for m in delay-off delay-on; do mv "$usb_root/$m" "$usb_root/$m.done" 2>/dev/null; done
+	exit 0
+fi
+
 # --- play-position de-jitter, live (no reboot) ---------------------------------------------
 # The shim re-reads /run/iap2bt/cpaac.smooth on every read, so writing it here takes effect at the
 # next audio callback. smooth-off = max_ms=0 (de-jitter off, the old behaviour); smooth-max3/6/15 =
@@ -282,7 +297,7 @@ if [ -f "$usb_root/deploy" ] && [ -d "$usb_root/iap2" ]; then
 			log "deploy: missing $f"
 		fi
 	done
-	for f in display.conf margin.conf alsa.conf extra.conf nosniff chanim_off lane_default smooth.conf; do
+	for f in display.conf margin.conf alsa.conf extra.conf nosniff chanim_off lane_default smooth.conf delay.conf; do
 		[ -f "$usb_root/iap2/$f" ] || continue
 		if [ "$f" = display.conf ] && [ ! -s "$usb_root/iap2/$f" ]; then
 			log "deploy: iap2/display.conf is empty - keeping the unit's override (marker clear-display removes it)"

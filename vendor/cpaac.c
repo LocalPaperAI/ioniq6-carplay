@@ -87,6 +87,7 @@
 #define DISPLAY_CONF CPAAC_RUNDIR "/cpaac.display"
 #define MARGIN_CONF CPAAC_RUNDIR "/cpaac.margin"
 #define SMOOTH_CONF CPAAC_RUNDIR "/cpaac.smooth"
+#define DELAY_CONF  CPAAC_RUNDIR "/cpaac.delay"
 /* the decoded PCM of 48 kHz Opus streams (ringtone, alerts, prompts; calls are 16/24 kHz unless
  * cpaac.opus48) goes to cpaac-<n>.wav, n 1-4 in turn, the first WAV_SECONDS of each */
 #define WAV_DIR CPAAC_RUNDIR
@@ -1755,6 +1756,7 @@ EXPORT int32_t _AudioStreamSetProperty(void *stream, const void *prop, const voi
  * question is whether snd_pcm_delay() moves in whole milliseconds (multiples of 48 frames at 48 kHz).
  * Values only, forwarded untouched. */
 static struct { pthread_mutex_t mu; uint32_t n, mod48; long min, max, last; } AL = {PTHREAD_MUTEX_INITIALIZER, 0, 0, 0, 0, 0};
+static struct { pthread_mutex_t mu; double ema, last_t; long returned; int init; uint32_t n; } DLY = {PTHREAD_MUTEX_INITIALIZER, 0, 0, 0, 0, 0};
 static struct { pthread_mutex_t mu; uint32_t n; long min, max, last; } AV = {PTHREAD_MUTEX_INITIALIZER, 0, 0, 0, 0};
 EXPORT long snd_pcm_delay(void *pcm, long *delayp)
 {
@@ -1764,6 +1766,28 @@ EXPORT long snd_pcm_delay(void *pcm, long *delayp)
 	long rc = real(pcm, delayp);
 	if (rc >= 0 && delayp) {
 		long v = *delayp;
+		/* Optional: return a smoothed delay. The position the caller passes to ReadAudio is
+		 * samplesWritten - getDelay(), and snd_pcm_delay() moves in whole milliseconds
+		 * (1008..1872 frames seen, all multiples of 48) because the writes arrive in bursts. Smoothing
+		 * the delay makes that position continuous without inventing a timeline. cpaac.delay ema_ms=N
+		 * turns it on (N = time constant), absent or 0 = return the real value. */
+		long ema_ms = 0;
+		if (!disabled() && conf_get(DELAY_CONF, "ema_ms", &ema_ms) && ema_ms > 0) {
+			double now = mono_ms(), alpha;
+			pthread_mutex_lock(&DLY.mu);
+			if (!DLY.init) { DLY.ema = (double)v; DLY.init = 1; alpha = 1.0; }
+			else {
+				double dt = now - DLY.last_t;
+				if (dt < 0 || dt > 5000) dt = 10;
+				alpha = 1.0 - exp(-dt / (double)ema_ms);
+			}
+			DLY.ema += alpha * ((double)v - DLY.ema);
+			DLY.last_t = now;
+			*delayp = (long)(DLY.ema + 0.5);
+			DLY.returned = *delayp, DLY.n++;
+			pthread_mutex_unlock(&DLY.mu);
+			v = *delayp;
+		}
 		pthread_mutex_lock(&AL.mu);
 		if (!AL.n || v < AL.min) AL.min = v;
 		if (!AL.n || v > AL.max) AL.max = v;
@@ -1849,6 +1873,11 @@ static void playout_line(const void *s, uint32_t rate, double now)
 	AV.n = 0, AV.min = AV.max = 0;
 	pthread_mutex_unlock(&AV.mu);
 	if (dln) L("alsa delay: n=%u frames min %ld / max %ld / last %ld, multiple of 48: %u/%u", dln, dlmin, dlmax, dllast, dlmod, dln);
+	pthread_mutex_lock(&DLY.mu);
+	long dlyret = DLY.returned; uint32_t dlyn = DLY.n; double dlyema = DLY.ema;
+	DLY.n = 0;
+	pthread_mutex_unlock(&DLY.mu);
+	if (dlyn) L("alsa delay: smoothed %u calls -> %ld frames last (ema %.0f)", dlyn, dlyret, dlyema);
 	if (avn) L("alsa avail: n=%u frames min %ld / max %ld / last %ld", avn, avmin, avmax, avlast);
 	if (P.sm_n || P.sm_resync)
 		L("playout (102): smoothed %u reads (%+.1f ms net), %u resyncs", P.sm_n, P.sm_sum, P.sm_resync);
