@@ -216,6 +216,22 @@ if [ -f "$usb_root/delay-off" ] || [ -f "$usb_root/delay-on" ]; then
 	exit 0
 fi
 
+# --- probe-ui3: the launcher's app registry and the ADAS/speed-warning settings (read-only) ---
+if [ -f "$usb_root/probe-ui3" ]; then
+	O="$usb_root/probe-ui3-out"; rm -rf "$O"; mkdir -p "$O"
+	{ echo "== vehicle_settings.json"; head -c 20000 /app/share/AppSetup/data/vehicle_settings.json 2>&1;
+	  echo; echo "== grep"; grep -inE 'speed|limit|isa|slw|warn|adas|lane' /app/share/AppSetup/data/vehicle_settings.json 2>/dev/null | head -60; } > "$O/vehicle-settings.txt"
+	{ echo "== /app/share (all)"; ls /app/share 2>&1;
+	  echo "== AppLauncher dir"; ls -la /app/share/AppLauncher 2>&1;
+	  echo "== json/xml under /app/share"; find /app/share -maxdepth 2 \( -name '*.json' -o -name '*.xml' \) 2>/dev/null | head -80; } > "$O/share2.txt"
+	strings /app/bin/AppLauncher 2>/dev/null | grep -iE 'appData|applist|\.json|\.xml|/app/share|/rw_data|group' | head -80 > "$O/applauncher-paths.txt"
+	{ echo "== /rw_data/app_data/AppLauncher"; ls -la /rw_data/app_data/AppLauncher 2>&1; } > "$O/rw-applauncher.txt"
+	{ echo "== tree"; busctl tree com.lge.avn.applauncher 2>&1 | head -20;
+	  for p in $(busctl tree com.lge.avn.applauncher 2>/dev/null | grep '^ */' | head -5); do echo "-- $p"; busctl introspect com.lge.avn.applauncher "$p" 2>&1 | head -25; done; } > "$O/applauncher-dbus.txt"
+	sync; log "probe-ui3: $(find "$O" -type f | wc -l) files"
+	mv "$usb_root/probe-ui3" "$usb_root/probe-ui3.done" 2>/dev/null
+fi
+
 # --- finalize: make the audio fix the permanent state, and dump the evidence ------------------
 # Normalises the persistent config to the compiled defaults (exact-frame timeline on, delay
 # smoothing 500 ms), re-arms the boot autostart, and writes what the unit actually boots with.
