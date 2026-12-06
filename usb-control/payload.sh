@@ -173,6 +173,23 @@ if [ -f "$usb_root/smooth-off" ] || [ -f "$usb_root/smooth-max3" ] || [ -f "$usb
 	exit 0
 fi
 
+# --- margin (latency override) live switch -------------------------------------------------
+# The shim reads /run/iap2bt/cpaac.margin at every session start, and its one-shot +extra_ms is what
+# re-arms after a call/Siri recreates the 102 stream. margin-off writes extra_ms=0 live (no reboot);
+# margin-on writes extra_ms=40. Persistent copies are updated too.
+if [ -f "$usb_root/margin-off" ] || [ -f "$usb_root/margin-on" ]; then
+	if [ -f "$usb_root/margin-off" ]; then MV=0; else MV=40; fi
+	mkdir -p /rw_data/om/iap2 /run/iap2bt
+	printf 'extra_ms=%s\n' "$MV" > /rw_data/om/iap2/margin.conf
+	printf 'extra_ms=%s\n' "$MV" > /run/iap2bt/cpaac.margin
+	chmod 666 /run/iap2bt/cpaac.margin 2>/dev/null
+	chsmack -a '*' /run/iap2bt/cpaac.margin 2>/dev/null
+	chsmack -a '*' /rw_data/om/iap2/margin.conf 2>/dev/null
+	log "margin: extra_ms=$MV written live (run + persistent) - applies at the next session start; shim reads: '$(cat /run/iap2bt/cpaac.margin 2>&1 | tr -d '\n')'"
+	for m in margin-off margin-on; do mv "$usb_root/$m" "$usb_root/$m.done" 2>/dev/null; done
+	exit 0
+fi
+
 # --- ADAS indicator byte through the micom (opt-in, one shot per insert) -------------------
 # Implements the documented SetCANMicomRecv frame for CAN id 0x04AE, last data byte n:
 #   0 = release, 1 = off, 2 = warning, 3 = assist, 4 = information
