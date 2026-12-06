@@ -232,6 +232,29 @@ if [ -f "$usb_root/probe-ui3" ]; then
 	mv "$usb_root/probe-ui3" "$usb_root/probe-ui3.done" 2>/dev/null
 fi
 
+# --- probe-ui4: launcher on the session bus, and where ADAS/speed-warning settings persist ------
+if [ -f "$usb_root/probe-ui4" ]; then
+	O="$usb_root/probe-ui4-out"; rm -rf "$O"; mkdir -p "$O"
+	SES=$(sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p' /tmp/session_appmgr.env 2>/dev/null | head -1)
+	{ echo "== session bus: $SES"
+	  if [ -n "$SES" ]; then
+	    busctl --address="$SES" list 2>&1 | grep -iE 'lge|launcher|app' | head -20
+	    busctl --address="$SES" tree com.lge.avn.applauncher 2>&1 | head -10
+	    for p in $(busctl --address="$SES" tree com.lge.avn.applauncher 2>/dev/null | grep '^ */' | head -4); do
+	      echo "-- $p"; busctl --address="$SES" introspect com.lge.avn.applauncher "$p" 2>&1 | head -30; done
+	  fi; } > "$O/session-bus.txt"
+	strings /app/bin/AppLauncher 2>/dev/null | grep -E '^/[a-z]' | head -60 > "$O/launcher-fs-paths.txt"
+	{ for f in /Data/mnt-c/Settings/*.itz /Data/mnt-c/shared/public/*.itz; do
+	    echo "-- $f"; strings "$f" 2>/dev/null | grep -iE 'speed|limit|isa|slw|warning|adas|lane' | head -20; done; } > "$O/itz-adas.txt"
+	{ echo "== UserProfileManager"; grep -iE 'speed|limit|isa|slw|warn|adas|lane' /app/share/UserProfileManager/data/systemSetup_Driver1.json 2>/dev/null | head -40; } > "$O/profile-adas.txt"
+	strings /app/bin/AppSetup 2>/dev/null | grep -iE 'speedlimit|speed_limit|slw|isa_|adas|WARNING' | head -60 > "$O/appsetup-strings.txt"
+	{ echo "== /rw_data/app_data"; ls -la /rw_data/app_data 2>&1 | head -30; } > "$O/rw-appdata.txt"
+	{ echo "== home qml"; ls /app/share/AppHomeScreen/qml 2>&1 | head -30;
+	  grep -rIl 'AppList\|appList\|tile' /app/share/AppHomeScreen/qml 2>/dev/null | head -10; } > "$O/home-qml.txt"
+	sync; log "probe-ui4: $(find "$O" -type f | wc -l) files"
+	mv "$usb_root/probe-ui4" "$usb_root/probe-ui4.done" 2>/dev/null
+fi
+
 # --- finalize: make the audio fix the permanent state, and dump the evidence ------------------
 # Normalises the persistent config to the compiled defaults (exact-frame timeline on, delay
 # smoothing 500 ms), re-arms the boot autostart, and writes what the unit actually boots with.
