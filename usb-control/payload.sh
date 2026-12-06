@@ -129,6 +129,32 @@ if [ -f "$usb_root/collect" ]; then
 	[ -f "$usb_root/deploy" ] && log "collect done - deploy follows in this insert" || exit 0
 fi
 
+# --- ADAS indicator byte through the micom (opt-in, one shot per insert) -------------------
+# Implements the documented SetCANMicomRecv frame for CAN id 0x04AE, last data byte n:
+#   0 = release, 1 = off, 2 = warning, 3 = assist, 4 = information
+# The micom daemon checks the caller's program identity, so busctl is copied to /tmp under an
+# allowed name. Parked use only: this is a write on the vehicle bus.
+LANE_N=""; LANE_MARK=""
+for m in lane-release:0 lane-off:1 lane-warn:2 lane-assist:3 lane-info:4; do
+	f=${m%:*}; n=${m#*:}
+	[ -f "$usb_root/$f" ] && { LANE_N=$n; LANE_MARK="$usb_root/$f"; break; }
+done
+if [ -n "$LANE_N" ]; then
+	if [ -f "$usb_root/deploy" ]; then
+		log "lane: a deploy is pending - marker kept for the next insert"
+	else
+		cp /usr/bin/busctl /tmp/AppHomeScreen 2>/dev/null && chmod 755 /tmp/AppHomeScreen
+		if /tmp/AppHomeScreen call com.lge.car.micom /Can com.lge.car.micom.can SetCANMicomRecv ay 11 4 174 8 0 2 8 32 0 0 0 "$LANE_N" > /tmp/lane.out 2>&1; then
+			log "lane: CAN 0x04AE last byte -> $LANE_N (assist indicator), micom accepted it"
+		else
+			log "lane: CAN 0x04AE -> $LANE_N FAILED: $(tail -1 /tmp/lane.out 2>/dev/null)"
+		fi
+		rm -f /tmp/AppHomeScreen
+		mv "$LANE_MARK" "$LANE_MARK.done" 2>/dev/null
+	fi
+	exit 0
+fi
+
 if [ -f "$usb_root/uninstall" ]; then
 	mount -o remount,rw / 2>/dev/null || true
 	rm -f /etc/systemd/system/multi-user.target.wants/om-iap2-boot.service
