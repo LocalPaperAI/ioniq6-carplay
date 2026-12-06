@@ -1775,7 +1775,8 @@ static struct {
 	double t0, last, gap_min, gap_max, margin_sum, prev_gap, sm_sum;
 	int32_t margin_min, margin_max, latency, rtp_ofs;
 	uint32_t reads, short_reads, jumps, next_sample, glitches, win_frames, last_newest;
-	uint32_t sm_n, sm_resync, smooth_next, asked_prev, rate, bpf, sm_mismatch;
+	uint32_t sm_n, sm_resync, smooth_next, asked_prev, rate, bpf, sm_mismatch, step_n, step_bad;
+	int32_t step_nom;
 	int smooth_valid;
 	uint64_t last_host; int have_host;
 	void *session;
@@ -1821,31 +1822,41 @@ EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uin
 	 * With cpaac.smooth max_ms=N, ask for our own monotone position instead, as long as the caller's
 	 * request is within N ms of it; a bigger deviation resyncs to the caller. Off unless configured. */
 	uint32_t used = sample_time;
-	if (type == 102 && session && P.rate && P.bpf && P.smooth_valid && !disabled()) {
-		int32_t step = (int32_t)(sample_time - P.asked_prev);
-		uint32_t nframes = (uint32_t)(len / P.bpf);
-		/* Off with max_ms=0; default SMOOTH_DEFAULT_MS. Only in the regime where the caller advances
-		 * by exactly the read length, which is where this was measured working: after a stream reset
-		 * the caller may use 480-frame steps with 912-frame windows, and advancing by `frames` then
-		 * drifts 9 ms per read and resyncs on every callback (2026-12-06: audio destroyed). */
+	if (type == 102 && session && P.rate && !disabled()) {
+		/* Learn the caller's nominal read cadence (frames between two calls). Its real step is what
+		 * must drive our own position: the window size is not always the step (480-frame steps with
+		 * 912-frame windows were seen after a stream reset, and advancing by the window then drifts
+		 * 9 ms per read). Anomalous reads are rejected by the median-like filter, not by skipping the
+		 * smoothing, so the excursion itself is what gets absorbed. */
+		int32_t step = P.asked_prev ? (int32_t)(sample_time - P.asked_prev) : 0;
 		long sm_ms = SMOOTH_DEFAULT_MS;
 		if (conf_get(SMOOTH_CONF, "max_ms", &sm_ms) && sm_ms < 0) sm_ms = 0;
-		if (sm_ms > 0 && step > 0 && (uint32_t)step == nframes) {
-			int32_t dev = (int32_t)(sample_time - P.smooth_next);
+		if (step > 0 && step < (int32_t)(P.rate / 4)) {
+			if (!P.step_n) { P.step_nom = step; P.step_n = 1; P.step_bad = 0; }
+			else if (step - P.step_nom <= 8 && P.step_nom - step <= 8) {
+				P.step_nom += (step - P.step_nom) / 8, P.step_n++, P.step_bad = 0;
+			} else if (++P.step_bad > 20) {
+				/* the regime changed (e.g. 480 <-> 912 frames): re-learn instead of drifting away */
+				L("smooth: re-learning the step: %d -> %d frames", P.step_nom, step);
+				P.step_nom = step, P.step_n = 1, P.step_bad = 0;
+			}
+		}
+		if (sm_ms > 0 && P.step_n >= 4) {
+			uint32_t want = P.smooth_next + (uint32_t)P.step_nom;
+			int32_t dev = (int32_t)(sample_time - want);
 			int32_t lim = (int32_t)((double)sm_ms * P.rate / 1000.0);
 			if (dev <= lim && dev >= -lim) {
-				used = P.smooth_next;
+				used = want;
 				P.sm_n++, P.sm_sum += (double)dev * 1000.0 / P.rate;
-				if (P.sm_n <= 20) L("smooth: asked %u, used %u (%+.1f ms)", sample_time, used, (double)dev * 1000.0 / P.rate);
+				if (P.sm_n <= 20) L("smooth: asked %u, used %u (%+.1f ms, step %d)", sample_time, used, (double)dev * 1000.0 / P.rate, P.step_nom);
 			} else {
 				P.sm_resync++;
-				L("smooth: resync asked %u vs %u (%+.1f ms)", sample_time, P.smooth_next, (double)dev * 1000.0 / P.rate);
+				L("smooth: resync asked %u vs %u (%+.1f ms, step %d)", sample_time, want, (double)dev * 1000.0 / P.rate, P.step_nom);
 			}
-		} else if (sm_ms > 0 && P.sm_mismatch < 3) {
-			P.sm_mismatch++;
-			L("smooth: regime mismatch (step %d frames, window %u) - not smoothing", step, nframes);
 		}
 		P.asked_prev = sample_time;
+		P.smooth_next = used + (uint32_t)(P.step_nom > 0 ? P.step_nom : 0);
+		P.smooth_valid = 1;
 	}
 	int32_t st = real(session, type, used, host_time, buf, len);
 	if (type != 102 || !session) return st;
@@ -1917,7 +1928,6 @@ EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uin
 		P.jumps++;
 	}
 	P.next_sample = used + frames, P.last = now;
-	P.smooth_next = used + frames, P.smooth_valid = 1;
 	P.prev_gap = gap, P.last_newest = AT(s, 0x1a24), P.last_host = host_time, P.have_host = 1;
 	/* newest received packet's end on the play timeline, less the end of this read */
 	int32_t margin = (int32_t)(AT(s, 0x1a24) + FRAMES_PER_PACKET + rtp_ofs + latency - (sample_time - AT(s, 0xc90) + frames));
