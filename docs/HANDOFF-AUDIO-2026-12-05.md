@@ -31,7 +31,11 @@ Ultra are TODOs.
 
 ## Current audio setup (verify, do not assume)
 
-- `libcpaac` **socket-only** shim, now `bcbdd4c6…` — the previous socket-only `10ea6bd6…` plus one
+- **Solved 2026-12-06**: the pops were the receiver's millisecond-quantised play position
+  (callback-arrival clock). The shim feeds a monotone position by default (`cpaac.smooth`,
+  `max_ms=0` disables); jumps went 45 → 0.5 per 10 s. Details and numbers in
+  `docs/FINDINGS-2026-12-06.md`; `rt-on`/`rt-off` remain as tuning markers.
+- `libcpaac` **socket-only** shim, now `13c6f81a…` — the previous socket-only `10ea6bd6…` plus one
   `jump:` log line per sample-time discontinuity (the ALSA-hook shim killed CarPlay; never deploy it
   in the audio path). Rollback = `./install.sh --uninstall`.
 - `margin.conf` with `extra_ms=40` (one-shot; it reverts at the first session latency change).

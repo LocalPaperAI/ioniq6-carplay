@@ -101,7 +101,10 @@ Consequences and candidate fixes:
 - **Audio**: `AppProjection`'s media framework (`libCarPlayMediaFramework`) has its own `DeviceALSA`:
   `snd_pcm_mmap_writei` (fallback `snd_pcm_writei`), hardware resampling enabled, period/buffer set
   per audio type. `libcpaac` adds the AAC-LC 102 format, decodes it with the car's GStreamer, and
-  routes the stream as type 100 to `plug:main_mixer`.
+  routes the stream as type 100 to `plug:main_mixer`. The framework derives the play position from
+  a **millisecond-quantised callback-arrival clock**, so any scheduling jitter becomes a ±48-frame
+  step in the timeline (the pops); the shim now passes a monotone position within 3 ms of the
+  caller's (`cpaac.smooth`, `max_ms=0` disables). See `docs/FINDINGS-2026-12-06.md`.
 
 ## 4. USB control (offline, via the jailbreak's USB payload listener)
 

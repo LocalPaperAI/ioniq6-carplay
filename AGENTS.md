@@ -47,8 +47,10 @@ done unless the logs on the stick say so.
    screen/audio/Apple Maps TBT.
 7. Known limits (do not promise these): **Waze** does not feed the iAP2 route guidance, so it has no
    cluster/HUD TBT (Apple Maps and **Google Maps** do work, user-verified 2026-12-06); intermittent
-   audio pops (root cause open); no cluster now-playing in wireless; EV routing and CarPlay Ultra
-   are TODOs.
+   audio pops were root-caused and fixed on 2026-12-06 (the receiver derives the play position from
+   a millisecond-quantised callback clock; the shim now feeds a monotone position, see
+   `docs/FINDINGS-2026-12-06.md`); no cluster now-playing in wireless; EV routing and CarPlay
+   Ultra are TODOs.
 8. Rollback: `./install.sh --uninstall /Volumes/<STICK>` and insert it; or the `disable-ap`
    marker; the pinhole as the last resort. Stock boot returns the home Wi-Fi + SSH.
 

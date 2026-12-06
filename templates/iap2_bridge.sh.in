@@ -620,7 +620,10 @@ audio_bind(){
   ssrc=""; [ -f "$OM/iap2/smooth.conf" ] && ssrc="$OM/iap2/smooth.conf"
   [ -n "$ssrc" ] || for m in $(usb_mounts); do [ -f "$m/iap2_smooth.conf" ] && { ssrc="$m/iap2_smooth.conf"; break; }; done
   if [ -n "$ssrc" ]; then cp "$ssrc" "$R/cpaac.smooth"; chmod 666 "$R/cpaac.smooth"; chsmack -a '*' "$R/cpaac.smooth" 2>/dev/null
-    L "play-position de-jitter from $ssrc: $(tr '\n' ' ' < "$R/cpaac.smooth")"; fi
+    L "play-position de-jitter from $ssrc: $(tr '\n' ' ' < "$R/cpaac.smooth")"
+  else
+    L "play-position de-jitter: shim default (3 ms; cpaac.smooth max_ms overrides, 0 turns it off)"
+  fi
   mount --bind "$A/libcpaac.so" "$FW" 2>>"$LOG" || { L "media audio fix: bind FAILED - skipped"; return 1; }
   L "media audio fix: shim bound over $FW, genuine framework copy at $CPAAC_REAL"
 }

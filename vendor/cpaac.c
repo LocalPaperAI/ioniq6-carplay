@@ -1767,6 +1767,9 @@ EXPORT int32_t _AudioStreamSetProperty(void *stream, const void *prop, const voi
 #endif
 #define AT(s, off) (*(const uint32_t *)((const char *)(s) + (off)))
 #define PC_WINDOW_S 10 /* of audio read */
+#ifndef SMOOTH_DEFAULT_MS
+#define SMOOTH_DEFAULT_MS 3 /* play-position de-jitter window; cpaac.smooth max_ms overrides, 0 = off */
+#endif
 typedef int32_t (*ReadFn)(void *session, uint32_t type, uint32_t sample_time, uint64_t host_time, void *buf, size_t len);
 static struct {
 	double t0, last, gap_min, gap_max, margin_sum, prev_gap, sm_sum;
@@ -1819,8 +1822,11 @@ EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uin
 	 * request is within N ms of it; a bigger deviation resyncs to the caller. Off unless configured. */
 	uint32_t used = sample_time;
 	if (type == 102 && session && P.rate && P.smooth_valid && !disabled()) {
-		long sm_ms = 0;
-		if (conf_get(SMOOTH_CONF, "max_ms", &sm_ms) && sm_ms > 0) {
+		/* Default on: without cpaac.smooth the window is SMOOTH_DEFAULT_MS; the file can widen or
+		 * narrow it, and max_ms=0 turns it off (so a bad unit can be reverted without a rebuild). */
+		long sm_ms = SMOOTH_DEFAULT_MS;
+		if (conf_get(SMOOTH_CONF, "max_ms", &sm_ms) && sm_ms < 0) sm_ms = 0;
+		if (sm_ms > 0) {
 			int32_t dev = (int32_t)(sample_time - P.smooth_next);
 			int32_t lim = (int32_t)((double)sm_ms * P.rate / 1000.0);
 			if (dev <= lim && dev >= -lim) {
