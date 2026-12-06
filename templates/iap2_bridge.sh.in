@@ -737,7 +737,8 @@ start_iap2bt(){
 # through the launcher's 10 relaunches on every boot. A good boot or a good `on` resets it.
 BOOTC=$OM/iap2/boot.conf; BOOTAP=$OM/iap2/boot-ap.conf; TRIAL=$OM/iap2/boot.trial; BOOTLOG=$OM/iap2-bridge-boot.log
 boot_cache_save(){
-  cp "$CONF" "$BOOTC" 2>/dev/null; c=$(cat "$R/ap_conf" 2>/dev/null); [ -f "$c" ] && cp "$c" "$BOOTAP" 2>/dev/null
+  awk '/^# Copy as iap2_extra.conf on the stick/{exit} {print}' "$CONF" > "$BOOTC.tmp" 2>/dev/null && mv -f "$BOOTC.tmp" "$BOOTC"
+  c=$(cat "$R/ap_conf" 2>/dev/null); [ -f "$c" ] && cp "$c" "$BOOTAP" 2>/dev/null
   chmod 600 "$BOOTC" "$BOOTAP" 2>/dev/null; echo 0 > "$TRIAL"
 }
 # vbtd started from the bound copy: the bind is there and its executable is the file now at $VBTD
@@ -879,6 +880,7 @@ case "$MODE" in apkeeper|dltkeeper|chanmon|boot|bootrun) ;; *) mark RUNNING "mod
 
 # extra iap2bt settings for the boot path (persistent or stick), e.g. hud_tty=/dev/ttyS1
 append_extra_boot(){
+  sed -i '/^# Copy as iap2_extra.conf on the stick/,$d' "$CONF" 2>/dev/null   # never stack extra.conf copies
   [ -f "$OM/iap2/extra.conf" ] && { tr -d '\r' < "$OM/iap2/extra.conf" >> "$CONF"; L "appended /rw_data/om/iap2/extra.conf (boot)"; }
   for m in $(usb_mounts); do
     [ -f "$m/iap2_extra.conf" ] && { tr -d '\r' < "$m/iap2_extra.conf" >> "$CONF"; L "appended iap2_extra.conf (boot)"; }

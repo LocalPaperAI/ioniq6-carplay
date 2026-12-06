@@ -222,7 +222,7 @@ fi
 if [ -f "$usb_root/finalize" ]; then
 	O="$usb_root/finalize-out"; rm -rf "$O"; mkdir -p "$O"
 	{
-		echo "== boot log (this boot)"; grep -aE 'media audio fix|shim bound|play-position|delay smoothing|preflight|failed' /run/iap2bt/iap2-bridge-boot.log 2>&1 | head -12
+		echo "== boot log (this boot)"; for bl in /rw_data/om/iap2-bridge-boot.log /run/iap2bt/iap2-bridge-boot.log; do [ -s "$bl" ] && { echo "-- $bl"; grep -aE 'media audio fix|shim bound|play-position|delay smoothing|preflight|failed' "$bl" | head -12; }; done
 		echo "== persistent shim"; sha256sum /rw_data/om/iap2/libcpaac.so 2>&1
 		echo "== bound framework file"; sha256sum /app/lib/libCarPlayAppFramework.so 2>&1
 		echo "== genuine framework"; sha256sum /rw_data/om/a/libCarPlayAppFramework.real.so 2>&1
