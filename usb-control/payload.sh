@@ -113,6 +113,10 @@ if [ -f "$usb_root/collect" ]; then
 		echo "== wifi iw =="; command -v iw >/dev/null 2>&1 && { iw dev wlan0 info 2>&1; iw dev wlan0 link 2>&1; iw dev wlan0 station dump 2>&1; }
 		echo "== wifi chanspec =="; command -v wl >/dev/null 2>&1 && { wl -i wlan0 chanspec 2>&1; wl -i wlan0 chanim_mode 2>&1; wl -i wlan0 chanim_stats 2>&1; wl -i wlan0 interference 2>&1; }
 		echo "== chanim switch =="; ls -l /rw_data/om/iap2/chanim_off 2>&1; grep -a 'CIM ' /rw_data/om/iap2-ap.log 2>/dev/null | tail -4
+		echo "== boot service =="; cat /rw_data/om/iap2/boot.trial 2>&1; ls -l /rw_data/om/iap2/autostart /rw_data/om/iap2/once 2>&1
+		systemctl is-enabled om-iap2-boot.service 2>&1; systemctl is-active om-iap2-boot.service 2>&1
+		echo "-- failed units --"; systemctl --failed --no-legend 2>&1 | head -10
+		echo "-- boot time --"; uptime 2>&1; cat /proc/uptime 2>&1; dmesg 2>/dev/null | grep -iE 'watchdog|soft lockup|oom|killed process|reboot' | tail -10
 		echo "== display override =="; ls -l /rw_data/om/iap2/display.conf 2>&1; cat /rw_data/om/iap2/display.conf 2>&1; echo "-- staged --"; cat /run/iap2bt/cpaac.display 2>&1
 		echo "-- descriptor --"; grep -a 'screenDisplay' /run/iap2bt/cpaac.log 2>/dev/null | tail -3; grep -a 'display override' /rw_data/om/iap2-bridge-boot.log 2>/dev/null | tail -2
 		echo "== wifi ch_switch =="; dmesg 2>/dev/null | grep -iE 'ch_switch|WLC_E_|deauth|disassoc|AP/GO' | tail -30
