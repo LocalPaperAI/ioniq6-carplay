@@ -121,6 +121,9 @@ if [ -f "$usb_root/collect" ] || [ -f "$usb_root/collect-keep" ]; then
 		[ -f "/rw_data/om/$f" ] && { cp "/rw_data/om/$f" "$usb_root/collected/$f" && log "collected $f"; }
 	done
 	[ -f /run/iap2bt/cpaac.log ] && { cp /run/iap2bt/cpaac.log "$usb_root/collected/cpaac-run.log"; log "collected cpaac-run.log"; }
+	for f in settings-capture.log settings-capture-sys.log settings-capture.done; do
+		[ -f "/rw_data/om/$f" ] && { cp "/rw_data/om/$f" "$usb_root/collected/$f"; log "collected $f"; }
+	done
 	[ -f /rw_data/om/iap2-chanmon.log ] && { cp /rw_data/om/iap2-chanmon.log "$usb_root/collected/chanmon.log"; log "collected chanmon.log"; }
 	[ -f /tmp/cluster-capture.out ] && { cp /tmp/cluster-capture.out "$usb_root/collected/cluster-capture.out"; log "collected cluster-capture.out"; }
 	mkdir -p "$usb_root/diag"
@@ -230,6 +233,34 @@ if [ -f "$usb_root/probe-ui3" ]; then
 	  for p in $(busctl tree com.lge.avn.applauncher 2>/dev/null | grep '^ */' | head -5); do echo "-- $p"; busctl introspect com.lge.avn.applauncher "$p" 2>&1 | head -25; done; } > "$O/applauncher-dbus.txt"
 	sync; log "probe-ui3: $(find "$O" -type f | wc -l) files"
 	mv "$usb_root/probe-ui3" "$usb_root/probe-ui3.done" 2>/dev/null
+fi
+
+# --- capture-settings: record the DBus traffic while the settings are changed by hand ---------
+# Insert this stick, then change the ADAS / speed-warning settings on screen; the session-bus and
+# system-bus traffic is recorded for 100 s. Insert again with `collect` to take the logs.
+if [ -f "$usb_root/capture-settings" ]; then
+	SES=$(sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p' /tmp/session_appmgr.env 2>/dev/null | head -1)
+	cat > /tmp/capture-settings.sh <<'CAPEOF'
+#!/bin/sh
+SES="$1"
+: > /rw_data/om/settings-capture.log
+: > /rw_data/om/settings-capture-sys.log
+chmod 666 /rw_data/om/settings-capture.log /rw_data/om/settings-capture-sys.log 2>/dev/null
+busctl --address="$SES" monitor >> /rw_data/om/settings-capture.log 2>&1 &
+P1=$!
+busctl monitor >> /rw_data/om/settings-capture-sys.log 2>&1 &
+P2=$!
+sleep 100
+kill $P1 $P2 2>/dev/null
+echo "capture done" > /rw_data/om/settings-capture.done
+CAPEOF
+	chmod 755 /tmp/capture-settings.sh
+	[ -f /rw_data/om/settings-capture.pid ] && kill "$(cat /rw_data/om/settings-capture.pid)" 2>/dev/null
+	rm -f /rw_data/om/settings-capture.done
+	setsid /tmp/capture-settings.sh "$SES" >/dev/null 2>&1 &
+	echo $! > /rw_data/om/settings-capture.pid
+	log "capture-settings: recording session+system bus for 100 s - change the setting on screen now"
+	mv "$usb_root/capture-settings" "$usb_root/capture-settings.done" 2>/dev/null
 fi
 
 # --- probe-ui4: launcher on the session bus, and where ADAS/speed-warning settings persist ------
