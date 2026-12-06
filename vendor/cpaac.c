@@ -1750,6 +1750,44 @@ EXPORT int32_t _AudioStreamSetProperty(void *stream, const void *prop, const voi
 	return st;
 }
 
+/* ---- ALSA delay / avail, log-only ---- */
+/* ALSA delay diagnostics (log only): the caller's position is samplesWritten - getDelay(), so the
+ * question is whether snd_pcm_delay() moves in whole milliseconds (multiples of 48 frames at 48 kHz).
+ * Values only, forwarded untouched. */
+static struct { pthread_mutex_t mu; uint32_t n, mod48; long min, max, last; } AL = {PTHREAD_MUTEX_INITIALIZER, 0, 0, 0, 0, 0};
+static struct { pthread_mutex_t mu; uint32_t n; long min, max, last; } AV = {PTHREAD_MUTEX_INITIALIZER, 0, 0, 0, 0};
+EXPORT long snd_pcm_delay(void *pcm, long *delayp)
+{
+	static long (*real)(void *, long *);
+	if (!real) real = (long (*)(void *, long *))next("snd_pcm_delay");
+	if (!real) return -38;
+	long rc = real(pcm, delayp);
+	if (rc >= 0 && delayp) {
+		long v = *delayp;
+		pthread_mutex_lock(&AL.mu);
+		if (!AL.n || v < AL.min) AL.min = v;
+		if (!AL.n || v > AL.max) AL.max = v;
+		AL.n++, AL.last = v, AL.mod48 += (v % 48 == 0);
+		pthread_mutex_unlock(&AL.mu);
+	}
+	return rc;
+}
+EXPORT long snd_pcm_avail_update(void *pcm)
+{
+	static long (*real)(void *);
+	if (!real) real = (long (*)(void *))next("snd_pcm_avail_update");
+	if (!real) return -38;
+	long rc = real(pcm);
+	if (rc >= 0) {
+		pthread_mutex_lock(&AV.mu);
+		if (!AV.n || rc < AV.min) AV.min = rc;
+		if (!AV.n || rc > AV.max) AV.max = rc;
+		AV.n++, AV.last = rc;
+		pthread_mutex_unlock(&AV.mu);
+	}
+	return rc;
+}
+
 /* ---- playout check: how far ahead of the speaker the 102 media audio is ----
  * Media pops are libAirPlay underruns ("### N glitches in the last minute"): the 102 audio arrives
  * in ~400 ms bursts and whole bursts are dropped as a few ms late, although the phone asks for
@@ -1802,6 +1840,16 @@ static void playout_line(const void *s, uint32_t rate, double now)
 	  (double)P.win_frames / rate, P.reads, P.reads > 1 ? (now - P.t0) / P.reads : 0, P.gap_min, P.gap_max,
 	  P.margin_min * k, P.reads ? P.margin_sum / P.reads * k : 0, P.margin_max * k, P.short_reads, gl - P.glitches,
 	  gl, P.jumps, dn, davg, dmax);
+	pthread_mutex_lock(&AL.mu);
+	long dlmin = AL.min, dlmax = AL.max, dllast = AL.last; uint32_t dln = AL.n, dlmod = AL.mod48;
+	AL.n = AL.mod48 = 0, AL.min = AL.max = 0;
+	pthread_mutex_unlock(&AL.mu);
+	pthread_mutex_lock(&AV.mu);
+	long avmin = AV.min, avmax = AV.max, avlast = AV.last; uint32_t avn = AV.n;
+	AV.n = 0, AV.min = AV.max = 0;
+	pthread_mutex_unlock(&AV.mu);
+	if (dln) L("alsa delay: n=%u frames min %ld / max %ld / last %ld, multiple of 48: %u/%u", dln, dlmin, dlmax, dllast, dlmod, dln);
+	if (avn) L("alsa avail: n=%u frames min %ld / max %ld / last %ld", avn, avmin, avmax, avlast);
 	if (P.sm_n || P.sm_resync)
 		L("playout (102): smoothed %u reads (%+.1f ms net), %u resyncs", P.sm_n, P.sm_sum, P.sm_resync);
 	P.glitches = gl;
