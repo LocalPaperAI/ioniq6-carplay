@@ -161,8 +161,14 @@ if [ -f "$usb_root/smooth-off" ] || [ -f "$usb_root/smooth-max3" ] || [ -f "$usb
 	elif [ -f "$usb_root/smooth-max6" ];  then SMV=6
 	else SMV=15; fi
 	mkdir -p /rw_data/om/iap2; printf 'max_ms=%s\n' "$SMV" > /rw_data/om/iap2/smooth.conf
-	mkdir -p /run/iap2bt; printf 'max_ms=%s\n' "$SMV" > /run/iap2bt/cpaac.smooth; chmod 666 /run/iap2bt/cpaac.smooth 2>/dev/null
-	log "smooth: max_ms=$SMV written live (run + persistent) - takes effect at the next audio callback"
+	mkdir -p /run/iap2bt; printf 'max_ms=%s\n' "$SMV" > /run/iap2bt/cpaac.smooth
+	# The shim runs in AppProjection's Smack domain: a file created by this payload is not readable
+	# from there unless the label is opened up (the bridge does the same when it stages the file).
+	chmod 666 /run/iap2bt/cpaac.smooth 2>/dev/null
+	chsmack -a '*' /run/iap2bt/cpaac.smooth 2>/dev/null
+	chsmack -a '*' /rw_data/om/iap2/smooth.conf 2>/dev/null
+	chown 0:0 /run/iap2bt/cpaac.smooth 2>/dev/null
+	log "smooth: max_ms=$SMV written live (run + persistent) - shim reads: '$(cat /run/iap2bt/cpaac.smooth 2>&1 | tr -d '\n')' $(ls -l /run/iap2bt/cpaac.smooth 2>&1 | sed 's/.* \([^ ]*\)$/\1/')"
 	for m in smooth-off smooth-max3 smooth-max6 smooth-max15; do mv "$usb_root/$m" "$usb_root/$m.done" 2>/dev/null; done
 	exit 0
 fi
