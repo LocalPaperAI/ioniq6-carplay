@@ -1768,15 +1768,14 @@ EXPORT int32_t _AudioStreamSetProperty(void *stream, const void *prop, const voi
 #define AT(s, off) (*(const uint32_t *)((const char *)(s) + (off)))
 #define PC_WINDOW_S 10 /* of audio read */
 #ifndef SMOOTH_DEFAULT_MS
-#define SMOOTH_DEFAULT_MS 0 /* play-position de-jitter window; cpaac.smooth max_ms overrides, 0 = off */
+#define SMOOTH_DEFAULT_MS 3 /* play-position de-jitter window; cpaac.smooth max_ms overrides, 0 = off */
 #endif
 typedef int32_t (*ReadFn)(void *session, uint32_t type, uint32_t sample_time, uint64_t host_time, void *buf, size_t len);
 static struct {
 	double t0, last, gap_min, gap_max, margin_sum, prev_gap, sm_sum;
 	int32_t margin_min, margin_max, latency, rtp_ofs;
 	uint32_t reads, short_reads, jumps, next_sample, glitches, win_frames, last_newest;
-	uint32_t sm_n, sm_resync, pos0, rate;
-	uint64_t host0;
+	uint32_t sm_n, sm_resync, smooth_next, asked_prev, rate, bpf, sm_mismatch;
 	int smooth_valid;
 	uint64_t last_host; int have_host;
 	void *session;
@@ -1822,28 +1821,31 @@ EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uin
 	 * With cpaac.smooth max_ms=N, ask for our own monotone position instead, as long as the caller's
 	 * request is within N ms of it; a bigger deviation resyncs to the caller. Off unless configured. */
 	uint32_t used = sample_time;
-	if (type == 102 && session && P.rate && P.smooth_valid && !disabled()) {
-		/* Off by default (SMOOTH_DEFAULT_MS 0); cpaac.smooth max_ms=N turns it on, max_ms=0 off.
-		 * The position comes from the caller's own nanosecond host clock, NOT from counting frames:
-		 * the read step and the window size are not the same and change with the stream regime
-		 * (480-frame steps with 912-frame windows were seen after a stream reset on 2026-12-06, and a
-		 * frames-based counter then drifted 9 ms per read and resynced every call). */
+	if (type == 102 && session && P.rate && P.bpf && P.smooth_valid && !disabled()) {
+		int32_t step = (int32_t)(sample_time - P.asked_prev);
+		uint32_t nframes = (uint32_t)(len / P.bpf);
+		/* Off with max_ms=0; default SMOOTH_DEFAULT_MS. Only in the regime where the caller advances
+		 * by exactly the read length, which is where this was measured working: after a stream reset
+		 * the caller may use 480-frame steps with 912-frame windows, and advancing by `frames` then
+		 * drifts 9 ms per read and resyncs on every callback (2026-12-06: audio destroyed). */
 		long sm_ms = SMOOTH_DEFAULT_MS;
 		if (conf_get(SMOOTH_CONF, "max_ms", &sm_ms) && sm_ms < 0) sm_ms = 0;
-		if (sm_ms > 0 && host_time && host_time > P.host0) {
-			int64_t fh = (int64_t)((double)(int64_t)(host_time - P.host0) * P.rate / 1e9);
-			uint32_t want = P.pos0 + (uint32_t)fh;
-			int32_t dev = (int32_t)(want - sample_time);
+		if (sm_ms > 0 && step > 0 && (uint32_t)step == nframes) {
+			int32_t dev = (int32_t)(sample_time - P.smooth_next);
 			int32_t lim = (int32_t)((double)sm_ms * P.rate / 1000.0);
 			if (dev <= lim && dev >= -lim) {
-				used = want;
+				used = P.smooth_next;
 				P.sm_n++, P.sm_sum += (double)dev * 1000.0 / P.rate;
-				if (P.sm_n <= 20) L("smooth: asked %u, used %u (%+.1f ms, host-derived)", sample_time, used, (double)dev * 1000.0 / P.rate);
+				if (P.sm_n <= 20) L("smooth: asked %u, used %u (%+.1f ms)", sample_time, used, (double)dev * 1000.0 / P.rate);
 			} else {
-				P.sm_resync++, P.pos0 = sample_time, P.host0 = host_time;
-				L("smooth: resync asked %u vs %u (%+.1f ms)", sample_time, want, (double)dev * 1000.0 / P.rate);
+				P.sm_resync++;
+				L("smooth: resync asked %u vs %u (%+.1f ms)", sample_time, P.smooth_next, (double)dev * 1000.0 / P.rate);
 			}
+		} else if (sm_ms > 0 && P.sm_mismatch < 3) {
+			P.sm_mismatch++;
+			L("smooth: regime mismatch (step %d frames, window %u) - not smoothing", step, nframes);
 		}
+		P.asked_prev = sample_time;
 	}
 	int32_t st = real(session, type, used, host_time, buf, len);
 	if (type != 102 || !session) return st;
@@ -1859,7 +1861,7 @@ EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uin
 	const void *s = session;
 	uint32_t rate = AT(s, 0x61c), bpf = AT(s, 0x624);
 	if (!rate || !bpf) return st;
-	P.rate = rate;
+	P.rate = rate, P.bpf = bpf;
 	uint32_t frames = (uint32_t)(len / bpf);
 	double now = mono_ms();
 	int32_t latency = (int32_t)AT(s, 0x1a10), rtp_ofs = (int32_t)AT(s, 0x394);
@@ -1915,7 +1917,7 @@ EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uin
 		P.jumps++;
 	}
 	P.next_sample = used + frames, P.last = now;
-	if (!P.smooth_valid) P.pos0 = used, P.host0 = host_time, P.smooth_valid = 1;
+	P.smooth_next = used + frames, P.smooth_valid = 1;
 	P.prev_gap = gap, P.last_newest = AT(s, 0x1a24), P.last_host = host_time, P.have_host = 1;
 	/* newest received packet's end on the play timeline, less the end of this read */
 	int32_t margin = (int32_t)(AT(s, 0x1a24) + FRAMES_PER_PACKET + rtp_ofs + latency - (sample_time - AT(s, 0xc90) + frames));
