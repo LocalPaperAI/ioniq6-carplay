@@ -1833,7 +1833,7 @@ EXPORT long snd_pcm_avail_update(void *pcm)
 #define AT(s, off) (*(const uint32_t *)((const char *)(s) + (off)))
 #define PC_WINDOW_S 10 /* of audio read */
 #ifndef SMOOTH_DEFAULT_MS
-#define SMOOTH_DEFAULT_MS 3 /* play-position de-jitter window; cpaac.smooth max_ms overrides, 0 = off */
+#define SMOOTH_DEFAULT_MS 0 /* legacy clamp: off by default (the exact-frame timeline replaced it); max_ms=N overrides */
 #endif
 typedef int32_t (*ReadFn)(void *session, uint32_t type, uint32_t sample_time, uint64_t host_time, void *buf, size_t len);
 static struct {
@@ -1910,8 +1910,10 @@ EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uin
 	 * by exactly the frames handed over, so it never steps backwards. The delay is rounded to whole
 	 * frames, so the caller's own value moves by +-1 frame tens of times a second and the AirPlay glitch
 	 * counter counts every one of them. Anchors on the caller's value at start/stream reset, and slews
-	 * +-2 frames per read (about 4 ms/s) when it drifts more than 20 ms, so it cannot run away. */
+	 * +-2 frames per read (about 4 ms/s) when it drifts more than 1200 frames (25 ms), so it cannot run
+	 * away. The legacy max_ms clamp is skipped while this is active. */
 	long fm = FRAMES_DEFAULT;
+	int fm_active = 0;
 	if (conf_get(SMOOTH_CONF, "frames", &fm) && fm == 0) fm = 0;
 	if (type == 102 && session && P.rate && P.bpf && !disabled() && fm != 0) {
 		uint32_t nframes = (uint32_t)(len / P.bpf);
@@ -1921,13 +1923,16 @@ EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uin
 			if (P.fm_resets <= 6) L("frames: anchor at %u (dev %+d)", sample_time, dev);
 		} else {
 			used = P.exact;
-			if (dev > 1200) { P.exact -= 2; P.fm_slew++; }
-			else if (dev < -1200) { P.exact += 2; P.fm_slew++; }
+			/* the correction has to land on the value that is advanced below (`used`), not on P.exact,
+			 * which is recomputed from it: writing P.exact here was discarded (found 2026-12-06) */
+			if (dev > 1200) { used -= 2; P.fm_slew++; }
+			else if (dev < -1200) { used += 2; P.fm_slew++; }
 			P.fm_n++, P.fm_sum += (double)dev * 1000.0 / P.rate;
 		}
+		fm_active = 1;
 		P.exact = used + nframes, P.exact_valid = 1;
 	}
-	if (type == 102 && session && P.rate && P.bpf && P.smooth_valid && !disabled()) {
+	if (type == 102 && session && P.rate && P.bpf && P.smooth_valid && !disabled() && !fm_active) {
 		int32_t step = (int32_t)(sample_time - P.asked_prev);
 		uint32_t nframes = (uint32_t)(len / P.bpf);
 		/* Off with max_ms=0; default SMOOTH_DEFAULT_MS. Only in the regime where the caller advances

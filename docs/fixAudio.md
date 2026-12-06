@@ -57,7 +57,7 @@ a call. Excluded with measurements:
 1. **`frames=1` — exact-frame timeline.** The shim ignores the caller's step and hands the receiver a
    position that advances by exactly the frames delivered (`used = exact; exact += frames`). It
    anchors on the caller's value at the first read and on any stream reset, and slews ±2 frames/read
-   (~4 ms/s) if it drifts more than 20 ms, so it cannot run away and cannot step backwards.
+   (~4 ms/s) if it drifts more than 1200 frames (25 ms), so it cannot run away and cannot step backwards.
 2. **`ema_ms=500` — smoothed delay.** `snd_pcm_delay`'s return is filtered (EMA) before the caller
    sees it, so the value used for anchoring and slewing is continuous instead of flipping by ±1 frame
    tens of times per second.
@@ -139,7 +139,7 @@ stick-less reboot returns to the compiled defaults.
 
 | item | value |
 |---|---|
-| shim shipped | `05adbf2f926eeaaaeab3fdb49750bef0f4c353022085cf1abe7393107506f40b` |
+| shim shipped | `dbc4d8ba569c24b802e6597f10be4f2b0a34909a6a049dda2f868fbc8832f4ce` (previous `05adbf2f`) |
 | play position | `cpaac.smooth frames=1` default (exact frames); `frames=0` = the caller's value |
 | delay smoothing | `cpaac.delay ema_ms=500` default; `0` = raw `snd_pcm_delay` |
 | code | `vendor/cpaac.c` (`FRAMES_DEFAULT`, `DELAY_DEFAULT_MS`, the delay hook, the wrapper) |
