@@ -216,6 +216,22 @@ if [ -f "$usb_root/delay-off" ] || [ -f "$usb_root/delay-on" ]; then
 	exit 0
 fi
 
+# --- probe-ui2: how the launcher enumerates apps (read-only) -------------------------------
+if [ -f "$usb_root/probe-ui2" ]; then
+	O="$usb_root/probe-ui2-out"; rm -rf "$O"; mkdir -p "$O"
+	{ echo "== AppLauncher.sh"; cat /app/bin/AppLauncher.sh 2>&1; echo "== AppAutoKey.sh"; cat /app/bin/AppAutoKey.sh 2>&1; } > "$O/scripts.txt"
+	{ echo "== /app/share"; ls -la /app/share 2>&1; echo "== AppHomeScreen"; ls -la /app/share/AppHomeScreen 2>&1;
+	  echo "== qml"; ls -la /app/share/AppHomeScreen/qml 2>&1; } > "$O/share.txt"
+	find /app/share -maxdepth 3 \( -iname '*.xml' -o -iname '*.json' -o -iname '*.conf' -o -iname '*.list' \) 2>/dev/null | head -80 > "$O/cfg-files.txt"
+	cat /tmp/session_appmgr.env > "$O/session_appmgr.env.txt" 2>&1
+	{ systemctl cat Dbuslaunch pas-daemon 2>&1; } > "$O/services.txt"
+	busctl list 2>/dev/null | head -60 > "$O/busctl-list.txt"
+	strings /app/bin/AppHomeScreen 2>/dev/null | grep -iE 'appmgr|AppList|applist|tile|\.xml|\.json|launch|package|pas_' | head -80 > "$O/home-strings.txt"
+	strings /app/bin/AppLauncher 2>/dev/null | grep -iE 'appmgr|AppList|tile|\.xml|\.json|launch|package|pas_|session' | head -80 > "$O/launcher2-strings.txt"
+	sync; log "probe-ui2: $(find "$O" -type f | wc -l) files"
+	mv "$usb_root/probe-ui2" "$usb_root/probe-ui2.done" 2>/dev/null
+fi
+
 # --- probe-ui: read-only inventory for a launcher app --------------------------------
 # Nothing is written on the unit; the output lands in collected/probe-ui/. Answers: which apps the
 # launcher knows, how it lists them, whether it verifies signatures, what Qt is available, and where
