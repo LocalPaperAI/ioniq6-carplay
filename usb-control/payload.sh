@@ -82,7 +82,9 @@ if [ -f "$usb_root/capture-cluster" ]; then
 	fi
 fi
 
-if [ -f "$usb_root/collect" ]; then
+if [ -f "$usb_root/collect" ] || [ -f "$usb_root/collect-keep" ]; then
+	# repeated collects must not overwrite each other: keep the previous set aside
+	[ -d "$usb_root/collected" ] && mv "$usb_root/collected" "$usb_root/collected-prev"
 	mkdir -p "$usb_root/collected"
 	for f in cpaac-live.log iap2bt.log iap2-bridge-boot.log iap2-on.out cluster-dbus.log iap2-udp.pcap iap2-ap.log; do
 		[ -f "/rw_data/om/$f" ] && { cp "/rw_data/om/$f" "$usb_root/collected/$f" && log "collected $f"; }
@@ -122,8 +124,12 @@ if [ -f "$usb_root/collect" ]; then
 		echo "== wifi ch_switch =="; dmesg 2>/dev/null | grep -iE 'ch_switch|WLC_E_|deauth|disassoc|AP/GO' | tail -30
 		echo "== hostapd chanspec =="; grep -aE 'chanspec|obss|glitch|badplcp|knoise' /rw_data/om/iap2-ap.log 2>/dev/null | tail -20
 	} > "$usb_root/diag/system.txt" 2>&1
-	mv "$usb_root/collect" "$usb_root/collect.done" 2>/dev/null
-	log "collect done (no reboot, diag/display.txt written)"
+	if [ -f "$usb_root/collect-keep" ]; then
+		log "collect done (collect-keep stays armed for the next insert)"
+	else
+		mv "$usb_root/collect" "$usb_root/collect.done" 2>/dev/null
+		log "collect done (no reboot, diag/display.txt written)"
+	fi
 	# A deploy in the same insert follows: the collect above already saved the PREVIOUS boot's logs
 	# (cpaac-live.log carries the last descriptor/playout), then the deploy replaces the bundle.
 	[ -f "$usb_root/deploy" ] && log "collect done - deploy follows in this insert"
