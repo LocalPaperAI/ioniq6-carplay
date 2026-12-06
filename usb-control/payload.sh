@@ -216,6 +216,29 @@ if [ -f "$usb_root/delay-off" ] || [ -f "$usb_root/delay-on" ]; then
 	exit 0
 fi
 
+# --- probe-ui: read-only inventory for a launcher app --------------------------------
+# Nothing is written on the unit; the output lands in collected/probe-ui/. Answers: which apps the
+# launcher knows, how it lists them, whether it verifies signatures, what Qt is available, and where
+# the ADAS/speed-warning settings persist.
+if [ -f "$usb_root/probe-ui" ]; then
+	O="$usb_root/probe-ui-out"; rm -rf "$O"; mkdir -p "$O"
+	ls -la /app > "$O/app-ls.txt" 2>&1
+	ls -la /app/bin /app/lib 2>/dev/null >> "$O/app-ls.txt"
+	find /app -maxdepth 3 -iname '*launcher*' -o -maxdepth 3 -iname '*home*' 2>/dev/null | head -50 > "$O/launcher-files.txt"
+	systemctl cat ApplicationLauncher > "$O/launcher-unit.txt" 2>&1
+	for b in /app/bin/ApplicationLauncher /app/bin/AppHomeScreen; do
+		[ -f "$b" ] && { echo "== $b"; strings "$b" 2>/dev/null | grep -iE 'desktop|qml|\.json|sign|applist|app_list|launcher' | head -60; } >> "$O/launcher-strings.txt"
+	done
+	find / -maxdepth 4 \( -name '*.desktop' -o -name '*applist*' -o -name '*AppList*' \) 2>/dev/null | head -60 > "$O/desktop-files.txt"
+	ls /usr/lib/qt5/lib/libQt5{Qml,Quick,WebEngine,Widgets}.so* /usr/lib/libQt5{Qml,Quick,WebEngine,Widgets}.so* 2>/dev/null > "$O/qt.txt"
+	ls -la /Data/mnt-c 2>/dev/null | head -40 > "$O/mnt-c.txt"
+	find /Data/mnt-c -maxdepth 3 -iname '*.itz' 2>/dev/null | head -40 > "$O/itz.txt"
+	ls -la /run/iap2bt 2>/dev/null > "$O/run-dir.txt"
+	sync
+	log "probe-ui: inventory written ($(find "$O" -type f | wc -l) files)"
+	mv "$usb_root/probe-ui" "$usb_root/probe-ui.done" 2>/dev/null
+fi
+
 # --- play-position de-jitter, live (no reboot) ---------------------------------------------
 # The shim re-reads /run/iap2bt/cpaac.smooth on every read, so writing it here takes effect at the
 # next audio callback. smooth-off = max_ms=0 (de-jitter off, the old behaviour); smooth-max3/6/15 =
