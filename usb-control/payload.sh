@@ -151,6 +151,22 @@ if [ -f "$usb_root/rt-on" ] || [ -f "$usb_root/rt-off" ]; then
 	exit 0
 fi
 
+# --- play-position de-jitter, live (no reboot) ---------------------------------------------
+# The shim re-reads /run/iap2bt/cpaac.smooth on every read, so writing it here takes effect at the
+# next audio callback. smooth-off = max_ms=0 (de-jitter off, the old behaviour); smooth-max3/6/15 =
+# that window. The persistent copy is updated too, so a reboot keeps the choice.
+if [ -f "$usb_root/smooth-off" ] || [ -f "$usb_root/smooth-max3" ] || [ -f "$usb_root/smooth-max6" ] || [ -f "$usb_root/smooth-max15" ]; then
+	if   [ -f "$usb_root/smooth-off" ];   then SMV=0
+	elif [ -f "$usb_root/smooth-max3" ];  then SMV=3
+	elif [ -f "$usb_root/smooth-max6" ];  then SMV=6
+	else SMV=15; fi
+	mkdir -p /rw_data/om/iap2; printf 'max_ms=%s\n' "$SMV" > /rw_data/om/iap2/smooth.conf
+	mkdir -p /run/iap2bt; printf 'max_ms=%s\n' "$SMV" > /run/iap2bt/cpaac.smooth; chmod 666 /run/iap2bt/cpaac.smooth 2>/dev/null
+	log "smooth: max_ms=$SMV written live (run + persistent) - takes effect at the next audio callback"
+	for m in smooth-off smooth-max3 smooth-max6 smooth-max15; do mv "$usb_root/$m" "$usb_root/$m.done" 2>/dev/null; done
+	exit 0
+fi
+
 # --- ADAS indicator byte through the micom (opt-in, one shot per insert) -------------------
 # Implements the documented SetCANMicomRecv frame for CAN id 0x04AE, last data byte n:
 #   0 = release, 1 = off, 2 = warning, 3 = assist, 4 = information
