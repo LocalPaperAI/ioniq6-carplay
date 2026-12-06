@@ -599,7 +599,7 @@ audio_bind(){
   write_ids
   # runtime fix candidates: display descriptor override (DPI) and playout margin (pops), taken
   # from the persistent path first, then from the stick (files land in /run, tmpfs)
-  rm -f "$R/cpaac.display" "$R/cpaac.margin" "$R/cpaac.alsa"
+  rm -f "$R/cpaac.display" "$R/cpaac.margin" "$R/cpaac.alsa" "$R/cpaac.smooth"
   dsrc=""; [ -f "$OM/iap2/display.conf" ] && dsrc="$OM/iap2/display.conf"
   [ -n "$dsrc" ] || for m in $(usb_mounts); do [ -f "$m/iap2_display.conf" ] && { dsrc="$m/iap2_display.conf"; break; }; done
   [ -n "$dsrc" ] && [ ! -s "$dsrc" ] && { L "display override: $dsrc is EMPTY - ignored (the framework default is 243x91, the panel is 292x110)"; dsrc=""; }
@@ -616,6 +616,11 @@ audio_bind(){
   [ -n "$asrc" ] || for m in $(usb_mounts); do [ -f "$m/iap2_alsa.conf" ] && { asrc="$m/iap2_alsa.conf"; break; }; done
   if [ -n "$asrc" ]; then cp "$asrc" "$R/cpaac.alsa"; chmod 666 "$R/cpaac.alsa"; chsmack -a '*' "$R/cpaac.alsa" 2>/dev/null
     L "alsa override from $asrc: $(tr '\n' ' ' < "$R/cpaac.alsa")"; fi
+  # play-position de-jitter (shim): max_ms=N asks for a monotone position within N ms of the caller's
+  ssrc=""; [ -f "$OM/iap2/smooth.conf" ] && ssrc="$OM/iap2/smooth.conf"
+  [ -n "$ssrc" ] || for m in $(usb_mounts); do [ -f "$m/iap2_smooth.conf" ] && { ssrc="$m/iap2_smooth.conf"; break; }; done
+  if [ -n "$ssrc" ]; then cp "$ssrc" "$R/cpaac.smooth"; chmod 666 "$R/cpaac.smooth"; chsmack -a '*' "$R/cpaac.smooth" 2>/dev/null
+    L "play-position de-jitter from $ssrc: $(tr '\n' ' ' < "$R/cpaac.smooth")"; fi
   mount --bind "$A/libcpaac.so" "$FW" 2>>"$LOG" || { L "media audio fix: bind FAILED - skipped"; return 1; }
   L "media audio fix: shim bound over $FW, genuine framework copy at $CPAAC_REAL"
 }

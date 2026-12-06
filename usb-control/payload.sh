@@ -206,7 +206,7 @@ if [ -f "$usb_root/deploy" ] && [ -d "$usb_root/iap2" ]; then
 			log "deploy: missing $f"
 		fi
 	done
-	for f in display.conf margin.conf alsa.conf extra.conf nosniff chanim_off lane_default; do
+	for f in display.conf margin.conf alsa.conf extra.conf nosniff chanim_off lane_default smooth.conf; do
 		[ -f "$usb_root/iap2/$f" ] || continue
 		if [ "$f" = display.conf ] && [ ! -s "$usb_root/iap2/$f" ]; then
 			log "deploy: iap2/display.conf is empty - keeping the unit's override (marker clear-display removes it)"
@@ -238,7 +238,8 @@ if [ -f "$usb_root/deploy" ] && [ -d "$usb_root/iap2" ]; then
 		log "boot unit installed + autostart on (trial 0)"
 	fi
 	mv "$usb_root/deploy" "$usb_root/deploy.done" 2>/dev/null
-	log "deploy done - rebooting"
+	: > "$usb_root/collect"   # armed so the next insert collects the session after this reboot
+	log "deploy done - rebooting (a collect marker is armed for the next insert)"
 	reboot_hu
 	exit 0
 fi
@@ -271,6 +272,14 @@ if [ -f "$usb_root/sniff-off" ]; then
 	: > /rw_data/om/iap2/nosniff
 	mv "$usb_root/sniff-off" "$usb_root/sniff-off.done" 2>/dev/null
 	log "sniff-off: nosniff created - rebooting (no UDP capture)"
+	reboot_hu
+	exit 0
+fi
+
+if [ -f "$usb_root/clear-smooth" ]; then
+	rm -f /rw_data/om/iap2/smooth.conf /run/iap2bt/cpaac.smooth
+	mv "$usb_root/clear-smooth" "$usb_root/clear-smooth.done" 2>/dev/null
+	log "smooth: play-position de-jitter removed - rebooting"
 	reboot_hu
 	exit 0
 fi

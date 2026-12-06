@@ -86,6 +86,7 @@
  *  - cpaac.margin: extra_ms=NNN adds playout margin to the 102 media stream (underrun pops). */
 #define DISPLAY_CONF CPAAC_RUNDIR "/cpaac.display"
 #define MARGIN_CONF CPAAC_RUNDIR "/cpaac.margin"
+#define SMOOTH_CONF CPAAC_RUNDIR "/cpaac.smooth"
 /* the decoded PCM of 48 kHz Opus streams (ringtone, alerts, prompts; calls are 16/24 kHz unless
  * cpaac.opus48) goes to cpaac-<n>.wav, n 1-4 in turn, the first WAV_SECONDS of each */
 #define WAV_DIR CPAAC_RUNDIR
@@ -1768,9 +1769,11 @@ EXPORT int32_t _AudioStreamSetProperty(void *stream, const void *prop, const voi
 #define PC_WINDOW_S 10 /* of audio read */
 typedef int32_t (*ReadFn)(void *session, uint32_t type, uint32_t sample_time, uint64_t host_time, void *buf, size_t len);
 static struct {
-	double t0, last, gap_min, gap_max, margin_sum, last_gap, prev_gap;
+	double t0, last, gap_min, gap_max, margin_sum, prev_gap, sm_sum;
 	int32_t margin_min, margin_max, latency, rtp_ofs;
 	uint32_t reads, short_reads, jumps, next_sample, glitches, win_frames, last_newest;
+	uint32_t sm_n, sm_resync, smooth_next, rate;
+	int smooth_valid;
 	uint64_t last_host; int have_host;
 	void *session;
 } P;
@@ -1796,9 +1799,11 @@ static void playout_line(const void *s, uint32_t rate, double now)
 	  (double)P.win_frames / rate, P.reads, P.reads > 1 ? (now - P.t0) / P.reads : 0, P.gap_min, P.gap_max,
 	  P.margin_min * k, P.reads ? P.margin_sum / P.reads * k : 0, P.margin_max * k, P.short_reads, gl - P.glitches,
 	  gl, P.jumps, dn, davg, dmax);
+	if (P.sm_n || P.sm_resync)
+		L("playout (102): smoothed %u reads (%+.1f ms net), %u resyncs", P.sm_n, P.sm_sum, P.sm_resync);
 	P.glitches = gl;
 	if (D.tid) L("playout (102): decode ran on tid %d (last window)", D.tid);
-	P.t0 = now, P.reads = P.short_reads = P.jumps = P.win_frames = 0, P.margin_sum = 0;
+	P.t0 = now, P.reads = P.short_reads = P.jumps = P.win_frames = 0, P.sm_n = P.sm_resync = 0, P.sm_sum = 0, P.margin_sum = 0;
 	P.gap_min = 1e9, P.gap_max = 0, P.margin_min = INT32_MAX, P.margin_max = INT32_MIN;
 }
 EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uint32_t sample_time, uint64_t host_time,
@@ -1808,7 +1813,27 @@ EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uin
 	static int known = -1;
 	if (!real) real = (ReadFn)next("AirPlayReceiverSessionReadAudio");
 	if (!real) return ERR_PARAM;
-	int32_t st = real(session, type, sample_time, host_time, buf, len);
+	/* Optional de-jitter: the caller derives the play position from a millisecond-quantised clock, so
+	 * every scheduling jitter of >=1 ms turns into a 48-frame step (+-48/96 frames seen: 2026-12-06).
+	 * With cpaac.smooth max_ms=N, ask for our own monotone position instead, as long as the caller's
+	 * request is within N ms of it; a bigger deviation resyncs to the caller. Off unless configured. */
+	uint32_t used = sample_time;
+	if (type == 102 && session && P.rate && P.smooth_valid && !disabled()) {
+		long sm_ms = 0;
+		if (conf_get(SMOOTH_CONF, "max_ms", &sm_ms) && sm_ms > 0) {
+			int32_t dev = (int32_t)(sample_time - P.smooth_next);
+			int32_t lim = (int32_t)((double)sm_ms * P.rate / 1000.0);
+			if (dev <= lim && dev >= -lim) {
+				used = P.smooth_next;
+				P.sm_n++, P.sm_sum += (double)dev * 1000.0 / P.rate;
+				if (P.sm_n <= 20) L("smooth: asked %u, used %u (%+.1f ms)", sample_time, used, (double)dev * 1000.0 / P.rate);
+			} else {
+				P.sm_resync++;
+				L("smooth: resync asked %u vs %u (%+.1f ms)", sample_time, P.smooth_next, (double)dev * 1000.0 / P.rate);
+			}
+		}
+	}
+	int32_t st = real(session, type, used, host_time, buf, len);
 	if (type != 102 || !session) return st;
 	if (known < 0) {
 		Dl_info di = {0};
@@ -1822,6 +1847,7 @@ EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uin
 	const void *s = session;
 	uint32_t rate = AT(s, 0x61c), bpf = AT(s, 0x624);
 	if (!rate || !bpf) return st;
+	P.rate = rate;
 	uint32_t frames = (uint32_t)(len / bpf);
 	double now = mono_ms();
 	int32_t latency = (int32_t)AT(s, 0x1a10), rtp_ofs = (int32_t)AT(s, 0x394);
@@ -1836,7 +1862,7 @@ EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uin
 		}
 		L("playout (102) first read: sample time %u (start %u), %u frames, rate %u, latency %d samples (sender %d), "
 		  "rtp offset %d, newest ts %u, playing ts %u, glitches %u",
-		  sample_time, AT(s, 0xc90), frames, rate, latency, (int32_t)AT(s, 0x18f4), rtp_ofs, AT(s, 0x1a24),
+		  used, AT(s, 0xc90), frames, rate, latency, (int32_t)AT(s, 0x18f4), rtp_ofs, AT(s, 0x1a24),
 		  AT(s, 0x1a2c), AT(s, 0x1a68));
 		memset(&P, 0, sizeof P);
 		P.session = session, P.latency = latency, P.rtp_ofs = rtp_ofs, P.glitches = AT(s, 0x1a68);
@@ -1864,19 +1890,20 @@ EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uin
 		if (gap < P.gap_min) P.gap_min = gap;
 		if (gap > P.gap_max) P.gap_max = gap;
 	}
-	if (sample_time != P.next_sample) {
+	if (used != P.next_sample) {
 		/* One line per discontinuity. It carries what is needed to tell a caller-side skipped
 		 * period (gap of this or the previous read large, host_time also stepping) from a
 		 * framework-side trim (host_time on grid, small delta). */
 		if (P.jumps < 400)
 			L("jump: sample %u -> %u (%+.1f ms), gap %.1f ms (prev %.1f), newest %+d frames, "
 			  "host %+lld, glitch %u, tid %d",
-			  P.next_sample, sample_time, (double)((int64_t)sample_time - (int64_t)P.next_sample) * 1000.0 / rate,
+			  P.next_sample, used, (double)((int64_t)used - (int64_t)P.next_sample) * 1000.0 / rate,
 			  gap * 1000.0, P.prev_gap * 1000.0, (int32_t)(AT(s, 0x1a24) - P.last_newest),
 			  P.have_host ? (long long)(host_time - P.last_host) : 0LL, AT(s, 0x1a68), (int)syscall(SYS_gettid));
 		P.jumps++;
 	}
-	P.next_sample = sample_time + frames, P.last = now;
+	P.next_sample = used + frames, P.last = now;
+	P.smooth_next = used + frames, P.smooth_valid = 1;
 	P.prev_gap = gap, P.last_newest = AT(s, 0x1a24), P.last_host = host_time, P.have_host = 1;
 	/* newest received packet's end on the play timeline, less the end of this read */
 	int32_t margin = (int32_t)(AT(s, 0x1a24) + FRAMES_PER_PACKET + rtp_ofs + latency - (sample_time - AT(s, 0xc90) + frames));
