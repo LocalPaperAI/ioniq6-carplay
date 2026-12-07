@@ -99,42 +99,7 @@ def main():
     assert t.count(anchor) == 1
     t = t.replace(anchor, ssh_block + anchor)
 
-    # ---- wire in the wireless CarPlay bridge (iap2-bridge baseline staged in trip/) ----
-    # /rw_data/om/iap2/{iap2_bridge.sh,iap2bt,libcpaac.so}; the WIRELESS CARPLAY card calls it via
-    # /carplay. libcpaac.so is the media-audio shim: the bridge finds it beside the script
-    # ($(dirname $0)/libcpaac.so) and binds it over the framework so music/Siri/calls get audio.
-    # (Replaces om_carplay.sh, the native-path experiment that cannot work on this SKU.)
-    br_sh = open(os.path.join(HERE, "trip", "iap2_bridge.sh")).read()
-    br_bin = open(os.path.join(HERE, "trip", "iap2bt"), "rb").read()
-    cp_bin = open(os.path.join(HERE, "trip", "libcpaac.so"), "rb").read()
-    assert "OM_IAP2_EOF" not in br_sh, "delimiter collision in iap2_bridge.sh"
-    assert br_bin[:4] == b"\x7fELF", "trip/iap2bt is not an ELF"
-    assert cp_bin[:4] == b"\x7fELF", "trip/libcpaac.so is not an ELF"
-    br_sha = hashlib.sha256(br_bin).hexdigest()
-    cp_sha = hashlib.sha256(cp_bin).hexdigest()
-    assert ("CPAAC_SHA=" + cp_sha) in br_sh, \
-        "trip/libcpaac.so does not match the CPAAC_SHA baked into trip/iap2_bridge.sh (re-run make_trip)"
-    br_b64 = base64.b64encode(br_bin).decode()
-    br_wrapped = "\n".join(br_b64[i:i + 76] for i in range(0, len(br_b64), 76))
-    cp_b64 = base64.b64encode(cp_bin).decode()
-    cp_wrapped = "\n".join(cp_b64[i:i + 76] for i in range(0, len(cp_b64), 76))
-    br_block = ("  mkdir -p \"${ROOT}/rw_data/om/iap2\" 2>/dev/null\n"
-                "  cat > \"${ROOT}/rw_data/om/iap2/iap2_bridge.sh\" <<'OM_IAP2_EOF'\n"
-                + br_sh.rstrip("\n") + "\nOM_IAP2_EOF\n"
-                "  base64 -d > \"${ROOT}/rw_data/om/iap2/iap2bt\" <<'IAP2BT_EOF'\n"
-                + br_wrapped + "\nIAP2BT_EOF\n"
-                "  base64 -d > \"${ROOT}/rw_data/om/iap2/libcpaac.so\" <<'CPAAC_SO_EOF'\n"
-                + cp_wrapped + "\nCPAAC_SO_EOF\n"
-                "  chmod 755 \"${ROOT}/rw_data/om/iap2/iap2_bridge.sh\" \"${ROOT}/rw_data/om/iap2/iap2bt\" \"${ROOT}/rw_data/om/iap2/libcpaac.so\" 2>/dev/null\n"
-                "  [ -z \"$ROOT\" ] && chsmack -a '*' \"${ROOT}/rw_data/om/iap2\" \"${ROOT}/rw_data/om/iap2/iap2_bridge.sh\" \"${ROOT}/rw_data/om/iap2/iap2bt\" \"${ROOT}/rw_data/om/iap2/libcpaac.so\" 2>/dev/null\n"
-                "  if [ \"$(sha256sum \"${ROOT}/rw_data/om/iap2/iap2bt\" 2>/dev/null | cut -c1-64)\" = \"" + br_sha + "\" ]; "
-                "then logf \"OK   wireless CarPlay bridge installed (iap2bt " + br_sha[:16] + ")\"; "
-                "else logf \"WARN wireless CarPlay bridge: iap2bt sha mismatch\"; fi\n"
-                "  if [ \"$(sha256sum \"${ROOT}/rw_data/om/iap2/libcpaac.so\" 2>/dev/null | cut -c1-64)\" = \"" + cp_sha + "\" ]; "
-                "then logf \"OK   wireless media-audio shim installed (libcpaac.so " + cp_sha[:16] + ")\"; "
-                "else logf \"WARN wireless media-audio shim: libcpaac.so sha mismatch\"; fi\n")
-    assert t.count(anchor) == 1
-    t = t.replace(anchor, br_block + anchor)
+    # ---- wireless CarPlay bridge: SKIPPED here (ioniq6-carplay deploys /rw_data/om/iap2 separately) ----
 
     # ---- wire in om_popup.sh (on-screen system pop-ups; om_svc /popup) ----
     pp_sh = open(os.path.join(HERE, "om_popup.sh")).read()
@@ -219,22 +184,6 @@ def main():
                 '"[Service]" "ExecStart=/bin/sh /rw_data/om/om_svc.sh" "Restart=always" "[Install]" '
                 '"WantedBy=multi-user.target" > "${ROOT}/etc/systemd/system/om-svc.service"\n'
                 '  ln -sf ../om-svc.service "${ROOT}/etc/systemd/system/multi-user.target.wants/om-svc.service"\n')
-    # wireless CarPlay "start at boot": a oneshot ordered BEFORE the launcher (AppProjection) and
-    # vbtd, so both start with the bridge's shim / patched vbtd already bound and the phone is never
-    # dropped by a restart. It does nothing unless the menu's Start at boot flag is set
-    # (/rw_data/om/iap2/autostart); it backgrounds the rest (`bootrun`), RemainAfterExit keeps that
-    # alive. Only enabled here - it runs at the next boot, never mid-session. After smack-setup: that
-    # sets onlycap / permissive mode / relabels while it runs, and started alongside this unit (VM,
-    # 2026-11-28: a file create allowed at 7.4 s was refused 0.7 s later, so the early vbtd step
-    # failed). The unit inherits systemd's label `_`, the one every proven start runs under; no
-    # SmackProcessLabel= (refused once onlycap is set: status 237/SMACK_PROCESS_LABEL).
-    svc_unit += ('  printf "%s\\n" "[Unit]" "Description=owner-menu: wireless CarPlay start at boot" '
-                 '"RequiresMountsFor=/rw_data" "After=smack-setup.service smack.service" '
-                 '"Before=ApplicationLauncher.service vbtd.service" '
-                 '"[Service]" "Type=oneshot" "RemainAfterExit=yes" "TimeoutStartSec=20" '
-                 '"ExecStart=/bin/sh /rw_data/om/iap2/iap2_bridge.sh boot" "[Install]" '
-                 '"WantedBy=multi-user.target" > "${ROOT}/etc/systemd/system/om-iap2-boot.service"\n'
-                 '  ln -sf ../om-iap2-boot.service "${ROOT}/etc/systemd/system/multi-user.target.wants/om-iap2-boot.service"\n')
     assert t.count("  # @OM_SVC_UNIT@\n") == 1
     t = t.replace("  # @OM_SVC_UNIT@\n", svc_unit)
     old_rm = 'rm -f "${ROOT}/etc/systemd/system/om-svc.service" "${ROOT}/etc/systemd/system/multi-user.target.wants/om-svc.service"'
