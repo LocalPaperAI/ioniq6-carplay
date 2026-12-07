@@ -39,3 +39,6 @@ authorized_keys
 harness/triage/*core*
 core.*
 *.core
+
+# the head-unit bench lives in the private repo LocalPaperAI/ioniq6-hu
+harness/
