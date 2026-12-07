@@ -106,7 +106,9 @@ if [ -f "$usb_root/pull-rootfs" ]; then
 	rm -f "$O/unit-rootfs.tar"
 	if tar -C / -cf "$O/unit-rootfs.tar" \
 			--exclude='usr/lib/modules' --exclude='usr/lib/debug' --exclude='usr/lib/firmware' \
-			--exclude='usr/lib/*.a' --exclude='*/__pycache__' $INCS 2>"$O/tar.err"; then
+			--exclude='usr/lib/*.a' --exclude='*/__pycache__' \
+			--exclude='lib/modules' --exclude='usr/lib/opkg' --exclude='lib/opkg' \
+			$INCS 2>"$O/tar.err"; then
 		log "pull-rootfs: done $(du -h "$O/unit-rootfs.tar" | cut -f1) ($(wc -l < "$O/tar.err") warnings)"
 	else
 		log "pull-rootfs: tar FAILED - see rootfs-out/tar.err"
