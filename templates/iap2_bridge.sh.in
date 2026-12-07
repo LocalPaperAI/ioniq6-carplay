@@ -310,6 +310,35 @@ ap_keeper(){
   done
 }
 
+# Re-establish CarPlay after a dropped session (charging: the display sleeps, the phone's re-SETUP then
+# fails -6722). Restart the receiver first so its AirPlay SETUP state is fresh, then restart the bridge
+# so it re-listens + re-advertises CarPlayStartSession. The phone reconnects on its own.
+reconnect(){
+  L "==== reconnect: receiver + bridge restart ===="
+  p=$(restart_ap)
+  L "AppProjection restarted (pid ${p:-NONE - the launcher should relaunch it})"
+  stop_bridge
+  sleep 1
+  start_iap2bt
+  L "bridge restarted - CarPlay re-advertised (ListenSPP + CarPlayStartSession)"
+}
+
+# Watch the bridge's milestones; when a CarPlay session ends (tunnel_end) run reconnect so the phone can
+# re-join cleanly. Started by `on` (and by bootrun), like the AP keeper.
+session_keeper(){
+  LOG=$BOOTLOG
+  L "session keeper start (watches $R/state for tunnel_end)"
+  while :; do
+    sleep 3
+    st=$(grep -v tap_event "$R/state" 2>/dev/null | tail -1 | awk '{print $NF}')
+    if [ "$st" = "tunnel_end" ]; then
+      L "CarPlay session dropped (tunnel_end) - reconnecting"
+      reconnect >> "$LOG" 2>&1
+      sleep 27   # ~30 s between checks; the bridge restart resets the state file
+    fi
+  done
+}
+
 # The -c config file of a running wpa_supplicant/hostapd.
 proc_conf(){ tr '\0' '\n' < "/proc/$1/cmdline" 2>/dev/null | awk 'p{print; exit} $0=="-c"{p=1; next} /^-c./{print substr($0,3); exit}'; }
 
@@ -455,6 +484,9 @@ ap_finish(){
   for p in $(cat "$R/apkeeper.pid" 2>/dev/null); do kill "$p" 2>/dev/null; done
   setsid sh "$B/iap2_bridge.sh" apkeeper < /dev/null > /dev/null 2>&1 &
   echo $! > "$R/apkeeper.pid"; L "AP keeper started (pid $!, log $(basename "$APLOG"))"
+  for p in $(cat "$R/sessionkeeper.pid" 2>/dev/null); do kill "$p" 2>/dev/null; done
+  setsid sh "$B/iap2_bridge.sh" sessionkeeper < /dev/null > /dev/null 2>&1 &
+  echo $! > "$R/sessionkeeper.pid"; L "session keeper started (pid $!)"
   ap_creds
   { echo 0 > /proc/sys/net/ipv6/conf/wlan0/disable_ipv6; } 2>/dev/null
   R_ "--- wlan0 ---"; wpa_st >> "$LOG"; iw dev wlan0 info >> "$LOG" 2>&1; ip addr show dev wlan0 >> "$LOG" 2>&1
@@ -492,7 +524,7 @@ ensure_ll6(){
 }
 
 ap_down(){
-  for p in $(cat "$R/bootrun.pid" "$R/dhcpd.pid" "$R/apkeeper.pid" "$R/dltkeeper.pid" "$R/sniff.pid" "$R/chanmon.pid" 2>/dev/null); do kill "$p" 2>/dev/null; done
+  for p in $(cat "$R/bootrun.pid" "$R/dhcpd.pid" "$R/apkeeper.pid" "$R/dltkeeper.pid" "$R/sniff.pid" "$R/chanmon.pid" "$R/sessionkeeper.pid" 2>/dev/null); do kill "$p" 2>/dev/null; done
   # the AP stays (it is the owner's access path); supplicantmanager may run again
   systemctl unmask --runtime supplicantmanager.service supplicantmanager.path >/dev/null 2>&1
   for t in iptables ip6tables; do
@@ -713,6 +745,7 @@ wifi_iface=wlan0
 airplay_ports=$PORTS
 fifo=$R/rx
 state_file=$R/state
+connect_out=1
 EOF
   [ -n "${SRCV:-}" ] && echo "source_version=$SRCV" >> "$CONF"
   chmod 600 "$CONF"
@@ -875,7 +908,7 @@ MODE=on
 case "$(basename "$0")" in *off*) MODE=off ;; *status*) MODE=status ;; *wired*) MODE=wired ;; esac
 [ -n "${1:-}" ] && MODE=$1
 LOG=$OM/iap2-bridge-$MODE.log     # one log per mode, so `off` never overwrites the status capture
-case "$MODE" in apkeeper|dltkeeper|chanmon|boot|bootrun) ;; *) mark RUNNING "mode $MODE - wait for $NAME.DONE before the next step" ;; esac
+case "$MODE" in apkeeper|dltkeeper|chanmon|boot|bootrun|reconnect|sessionkeeper) ;; *) mark RUNNING "mode $MODE - wait for $NAME.DONE before the next step" ;; esac
 
 # extra iap2bt settings for the boot path (persistent or stick), e.g. hud_tty=/dev/ttyS1
 append_extra_boot(){
@@ -894,6 +927,12 @@ chanmon)
   ;;
 dltkeeper)
   dlt_keeper; exit 0
+  ;;
+reconnect)   # manual: re-establish CarPlay after a dropped session (charging/display sleep)
+  reconnect; exit 0
+  ;;
+sessionkeeper)
+  session_keeper; exit 0
   ;;
 wired)   # wired-CarPlay baseline: the shim only logs (kill switch set once it is loaded) + live DLT.
   # Run it, then plug the phone in by USB: the session SETUPs / audio streams of a session whose
@@ -938,7 +977,8 @@ boot)   # start at boot, early part - see "start at boot" above. Must stay quick
     L "the last $n boots did not come up - starting stock this time. Start in the Owner menu (a good run) re-arms start at boot"
     exit 0
   fi
-  echo $((n+1)) > "$TRIAL"
+  # trial is not bumped here any more: bootrun bumps it once AppProjection is really up, so a remote
+  # preheat (which boots only part-way) is not counted as a failed boot.
   make_fifo
   # the copies next to this script (the menu install)
   src="$(dirname "$0")/libcpaac.so"; why=$(audio_off_reason)
@@ -953,11 +993,20 @@ boot)   # start at boot, early part - see "start at boot" above. Must stay quick
   ;;
 bootrun)   # start at boot, the rest - in the background, while the unit keeps booting
   BOOT_CONNECT="connect_after_bt=3
-connect_early=30"
+connect_early=30
+connect_out=1"
   UP=1; LOG=$BOOTLOG; : > "$BLOG"; : > "$APLOG"
   L "bootrun: waiting for vbtd and the session bus"
   i=0; while [ $i -lt 240 ] && { [ -z "$(vbtd_pid)" ] || [ ! -s /tmp/session_appmgr.env ]; }; do sleep 0.25; i=$((i+1)); done
   L "vbtd pid $(vbtd_pid || true), session bus $([ -s /tmp/session_appmgr.env ] && echo ready || echo 'NOT ready')"
+  # The CarPlay display (AppProjection) must be up before the AP + iap2bt start, so the phone never
+  # meets a half-ready car. A remote preheat boots the unit only part-way (vbtd up, AppProjection not
+  # yet); wait here for the full boot / power-on. A preheat that never powers on ends with the unit.
+  while [ -z "$(pidof AppProjection 2>/dev/null)" ]; do sleep 0.5; done
+  L "AppProjection is up (pid $(pidof AppProjection)) - this boot counts"
+  n=$(cat "$TRIAL" 2>/dev/null); case "$n" in ''|*[!0-9]*) n=0;; esac
+  echo $((n+1)) > "$TRIAL"
+  sleep 2   # let AppProjection bind the receiver port before iap2bt advertises it
   cp "$(dirname "$0")/iap2bt" "$B/iap2bt" && chmod 755 "$B/iap2bt"; chsmack -a '_' "$B/iap2bt" 2>/dev/null
   # vbtd must run the patched image BEFORE iap2bt listens - a restart later would drop the listen
   if vbtd_patched; then L "vbtd runs the patched image from its first start"
@@ -1105,5 +1154,6 @@ case "$MODE" in
   on) finish DONE "bridge $(kill -0 "$(cat "$R/pid" 2>/dev/null)" 2>/dev/null && echo running || echo NOT running), AP $(ap_on_air && echo on air || echo DOWN)" ;;
   status) finish DONE "last milestone: $(grep -v tap_event "$R/state" 2>/dev/null | tail -1)" ;;
   off) finish DONE "stopped - the stock car again (a reboot does the same)" ;;
+  reconnect) finish DONE "CarPlay re-advertised - AppProjection + bridge restarted" ;;
   *) finish DONE "mode $MODE" ;;
 esac
