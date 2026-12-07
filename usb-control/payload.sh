@@ -82,6 +82,34 @@ if [ -f "$usb_root/capture-cluster" ]; then
 	fi
 fi
 
+# --- pull-rootfs: take the user-space tree needed to emulate the UI on the Mac -----------------
+# One tar (uncompressed: faster than the unit can compress) of /app, the x86-64 libraries (Qt 5.4
+# included), fonts, Qt plugins/qml and /etc. Stays on the user's stick; never in the repo.
+if [ -f "$usb_root/pull-rootfs" ]; then
+	O="$usb_root/rootfs-out"; mkdir -p "$O"
+	{
+		echo "== uname"; uname -a
+		echo "== version"; cat /etc/version.txt 2>/dev/null
+		echo "== sizes"; for d in /app /usr/lib /lib /lib64 /usr/share/fonts /usr/share/qt5 /etc; do du -sh "$d" 2>/dev/null; done
+		echo "== layout"; ls -ld /lib /lib64 /usr/lib /usr/lib/x86_64-linux-gnu /usr/lib/qt5 /usr/qml 2>&1
+		echo "== stick free"; df -k "$usb_root" | tail -1
+	} > "$O/manifest.txt" 2>&1
+	INCS=""
+	for d in app usr/lib usr/share/fonts usr/share/qt5 usr/qml etc; do [ -e "/$d" ] && INCS="$INCS $d"; done
+	for d in lib/x86_64-linux-gnu lib64; do [ -e "/$d" ] && INCS="$INCS $d"; done
+	log "pull-rootfs: tar$INCS -> $O/unit-rootfs.tar"
+	rm -f "$O/unit-rootfs.tar"
+	if tar -C / -cf "$O/unit-rootfs.tar" \
+			--exclude='usr/lib/modules' --exclude='usr/lib/debug' --exclude='usr/lib/firmware' \
+			--exclude='usr/lib/*.a' --exclude='*/__pycache__' $INCS 2>"$O/tar.err"; then
+		log "pull-rootfs: done $(du -h "$O/unit-rootfs.tar" | cut -f1) ($(wc -l < "$O/tar.err") warnings)"
+	else
+		log "pull-rootfs: tar FAILED - see rootfs-out/tar.err"
+	fi
+	sync
+	mv "$usb_root/pull-rootfs" "$usb_root/pull-rootfs.done" 2>/dev/null
+fi
+
 # --- pull the receiver binaries for offline RE (no SSH) -------------------------------------
 # Copies the media framework (where the play position is computed), libAirPlay, the launcher and a
 # manifest of /app/lib, so the position arithmetic can be reversed on the Mac. No reboot.
