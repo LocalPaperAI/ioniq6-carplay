@@ -33,6 +33,9 @@ AP_COUNTRY="${AP_COUNTRY:-DK}"
 # ---- the owner's authorized PUBLIC key (OpenSSH one-line: "ssh-ed25519 AAAA... comment") ----
 AUTHKEY='@PUBKEY@'
 
+# ---- the owner's SSH password (SHA-512 crypt; empty disables password login = key-only) ----
+SSHPW_HASH=''
+
 mkdir -p "$OM" 2>/dev/null; chsmack -a '*' "$OM" 2>/dev/null
 log(){ echo "[$(date '+%H:%M:%S' 2>/dev/null)] $*" >> "$LOG" 2>/dev/null; sync 2>/dev/null; }
 
@@ -61,6 +64,23 @@ gen_hostkey(){
   [ -x "$BIN" ] || { log "FATAL dropbear binary missing at $BIN"; return 1; }
   [ -f "$HOSTKEY" ] || "$BIN" dropbearkey -t ed25519 -f "$HOSTKEY" >>"$LOG" 2>&1
   [ -f "$HOSTKEY" ] && log "host key ready: $HOSTKEY" || { log "FATAL host key gen failed"; return 1; }
+}
+
+# set root's password so dropbear password auth works (dropbear reads /etc/shadow, which may be a
+# symlink on this unit; the hash is baked in above and only written when it is non-empty)
+set_password(){
+  [ -n "$SSHPW_HASH" ] || return 0
+  SH=/etc/shadow
+  [ -L "$SH" ] && { t=$(readlink -f "$SH" 2>/dev/null || readlink "$SH" 2>/dev/null); [ -n "$t" ] && SH=$t; }
+  if [ -f "$SH" ] && grep -q '^root:' "$SH" 2>/dev/null; then
+    awk -F: -v h="$SSHPW_HASH" 'BEGIN{OFS=":"} $1=="root"{$2=h} {print}' "$SH" > "$SH.new" 2>/dev/null \
+      && chmod 600 "$SH.new" 2>/dev/null && mv "$SH.new" "$SH" 2>/dev/null \
+      && log "root password set (dropbear password auth enabled)"
+  else
+    printf 'root:%s:0:0:root:/root:/bin/sh\n' "$SSHPW_HASH" > "$SH" 2>/dev/null \
+      && chmod 600 "$SH" 2>/dev/null \
+      && log "root shadow entry created (dropbear password auth enabled)"
+  fi
 }
 
 # an access point on air that this script did not start (the CarPlay bridge's, or the owner image's):
@@ -143,9 +163,11 @@ EOF
 start_ssh(){
   install_key || return 1
   gen_hostkey || return 1
+  set_password
   for p in $(pidof dropbearmulti 2>/dev/null); do kill "$p" 2>/dev/null; done
   SS=setsid; [ -x /usr/bin/setsid ] && SS=/usr/bin/setsid
   : > "$DBLOG"
+  PWARG="-s"; [ -n "$SSHPW_HASH" ] && PWARG=""
   # -p 22 listen all ifaces (firewall limits to the AP), -r hostkey, -F no-fork, -s pubkey-only.
   # Built --disable-syslog, so dropbear logs to stderr by default (no -E flag) -> captured to
   # $DBLOG, where it names the exact auth result/reason ("pubkey", "bad ownership", etc.).
@@ -166,12 +188,12 @@ start_ssh(){
       cat "$2" > /tmp/passwd; cat "$3" > /tmp/shells
       echo "om: no mount namespace - root shell /bin/sh in /tmp/passwd until SSH off"
     fi
-    shift 4; exec "$@"' sh "$MODE" "$PWF" "$SHF" "$PWORIG" "$BIN" dropbear -p 22 -r "$HOSTKEY" -F -s </dev/null >>"$DBLOG" 2>&1 &
+    shift 4; exec "$@"' sh "$MODE" "$PWF" "$SHF" "$PWORIG" "$BIN" dropbear -p 22 -r "$HOSTKEY" -F $PWARG </dev/null >>"$DBLOG" 2>&1 &
   sleep 1
   chsmack -a '*' "$OM" "$DBLOG" "$LOG" "$HOSTKEY" 2>/dev/null
   log "$(grep -m1 '^om: ' "$DBLOG" 2>/dev/null)"
   if grep -qiE 'listening|Running' "$DBLOG" 2>/dev/null || pidof dropbearmulti >/dev/null 2>&1; then
-    log "dropbear listening on :22 (pubkey-only); connect: ssh root@$AP_IP"
+    log "dropbear listening on :22 (key+password); connect: ssh root@$AP_IP"
   else
     log "WARN dropbear may not have started; see $DBLOG"; fi
 }

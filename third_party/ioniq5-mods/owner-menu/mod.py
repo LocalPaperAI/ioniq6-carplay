@@ -615,7 +615,7 @@ HOME = '''
                 }
                 // --- card: wireless CarPlay (iAP2-over-Bluetooth bridge, /rw_data/om/iap2) ---
                 Rectangle {
-                    width: 560; height: 360; radius: 18
+                    width: 560; height: 420; radius: 18
                     color: "#15171d"; border.width: 1; border.color: "#262a33"
                     Text { x: 28; y: 28; color: "#8a9099"; font.pixelSize: 24; font.letterSpacing: 2; text: "WIRELESS CARPLAY" }
                     Text { x: 28; y: 66; width: 504; wrapMode: Text.WordWrap; color: "#cfd3d8"; font.pixelSize: 22
@@ -669,6 +669,13 @@ HOME = '''
                                                "Start at boot " + (root.cpBootOn ? "on" : "off"))
                             }
                         }
+                    }
+                    Rectangle {
+                        x: 28; y: 332; width: 504; height: 54; radius: 12
+                        color: cpReArea.pressed ? "#2a6f8f" : "#1f222a"; border.width: 1; border.color: "#2d313a"
+                        Text { anchors.centerIn: parent; color: "#e6e8ea"; font.pixelSize: 24; text: "Reconnect (fix: no device)" }
+                        MouseArea { id: cpReArea; anchors.fill: parent
+                                    onClicked: root.ownerCall("/carplay?reconnect", "Wireless CarPlay reconnect") }
                     }
                 }
                 // --- card: cameras - find the input + stills (step 1 towards a dashcam; car only) ---

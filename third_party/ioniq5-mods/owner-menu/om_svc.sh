@@ -225,6 +225,7 @@ case "\$url" in
                *on=1*) setsid sh -c "sh \$OM/om_ssh.sh release; sh \$bs on; sh \$OM/om_ssh.sh reclaim" </dev/null >/dev/null 2>&1 & reply "wireless CarPlay starting (~1-2 min): Bluetooth bridge + Wi-Fi AP, then connect the iPhone. Progress: Logs > iap2-bridge-on.log";;
                *on=0*) setsid sh -c "sh \$bs off; sh \$OM/om_ssh.sh reclaim" </dev/null >/dev/null 2>&1 & reply "wireless CarPlay stopping - back to stock (start at boot: \$at)";;
                *status*|*collect*) setsid sh "\$bs" status </dev/null >/dev/null 2>&1 & reply "capturing wireless CarPlay status - Logs > iap2-bridge-status.log (start at boot: \$at)";;
+               *reconnect*) setsid sh "\$bs" reconnect </dev/null >/dev/null 2>&1 & reply "reconnecting wireless CarPlay - AppProjection + bridge restart, the iPhone reconnects on its own";;
                *) reply "unknown CarPlay request";;
              esac; fi;;
   /camrec*) if [ "\$(sh "\$OM/om_camrec.sh" state 2>/dev/null)" = on ]; then reply "camera stills already running - see Logs > camera.log"
