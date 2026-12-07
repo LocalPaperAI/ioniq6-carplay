@@ -82,21 +82,32 @@ if [ -f "$usb_root/capture-cluster" ]; then
 	fi
 fi
 
-# --- pull-vr: the vendor pieces the bench still needs (read-only) ------------------------------
-# /vr is a separate ext4 on the unit that the root tar did not cross (--one-file-system). It is where
-# the IAS shell's layout plugin lives. Media files are skipped: this is for the UI harness only.
-if [ -f "$usb_root/pull-vr" ]; then
-	O="$usb_root/vr-out"; rm -rf "$O"; mkdir -p "$O"
-	{ echo "== mounts"; grep -E ' /vr | /usr | /app ' /proc/mounts; echo "== sizes"; du -sh /vr /usr/lib/ias 2>/dev/null;
-	  echo "== ias plugin"; ls -l /usr/lib/ias 2>/dev/null | head -10; } > "$O/manifest.txt" 2>&1
-	if [ -d /vr ]; then
-		tar -C / -cf "$O/vr.tar" --exclude='vr/*.mp4' --exclude='vr/*.mkv' --exclude='vr/*.avi' \
-			--exclude='vr/*.iso' vr 2>"$O/vr.err" && log "pull-vr: /vr $(du -h "$O/vr.tar" | cut -f1)"
-	fi
-	{ [ -d /usr/lib/ias ] && tar -C / -cf "$O/usr-lib-ias.tar" usr/lib/ias; } 2>>"$O/vr.err"
-	{ [ -d /etc/xdg/weston ] && tar -C / -cf "$O/etc-weston.tar" etc/xdg/weston; } 2>>"$O/vr.err"
-	sync; log "pull-vr: done - $(ls "$O" | tr '\n' ' ')"
-	mv "$usb_root/pull-vr" "$usb_root/pull-vr.done" 2>/dev/null
+# --- pull-all: every partition the bench may need, one tar each (read-only) --------------------
+# The root tar uses --one-file-system, so the separate ext4 mounts (/vr, /rw_data, /Data/*, /update,
+# /log_data, /voicememo) were never taken; that is where the vendor shell plugin and the seeded app
+# databases live. One insert, one tar per mount, media excluded, /navi (maps, 36 GB) skipped.
+if [ -f "$usb_root/pull-all" ]; then
+	O="$usb_root/all-out"; rm -rf "$O"; mkdir -p "$O"
+	{
+		echo "== mounts"; grep -E '^/dev/|^tmpfs' /proc/mounts | awk '{print $2, $3, $4}' | head -40
+		echo "== sizes"; for m in /vr /rw_data /Data /update /log_data /voicememo /navi; do du -sh "$m" 2>/dev/null; done
+		echo "== ias"; ls -l /usr/lib/ias 2>/dev/null | head
+	} > "$O/manifest.txt" 2>&1
+	SKIP=" / /proc /sys /dev /run /tmp /media /mnt /navi /boot "
+	for mp in $(awk '{print $2}' /proc/mounts); do
+		case "$SKIP" in *" $mp "*) continue;; esac
+		case "$mp" in /usr/lib/ias) continue;; esac
+		[ -d "$mp" ] || continue
+		name=$(echo "$mp" | sed 's|^/||; s|/|_|g'); [ -n "$name" ] || name=root
+		size=$(du -sm "$mp" 2>/dev/null | cut -f1)
+		if [ "${size:-0}" -gt 6000 ]; then log "pull-all: SKIP $mp (${size} MB)"; continue; fi
+		tar -C / -cf "$O/$name.tar" --exclude='*.mp4' --exclude='*.mkv' --exclude='*.avi' \
+			--exclude='*.iso' --exclude='*.zip' --exclude='*.gz' --exclude='*.log' \
+			".$mp" 2>>"$O/all.err" && log "pull-all: $mp -> $name.tar ($(du -h "$O/$name.tar" | cut -f1))"
+	done
+	{ [ -d /usr/lib/ias ] && tar -C / -cf "$O/usr-lib-ias.tar" usr/lib/ias; } 2>>"$O/all.err"
+	sync; log "pull-all: done - $(ls "$O" | tr '\n' ' ')"
+	mv "$usb_root/pull-all" "$usb_root/pull-all.done" 2>/dev/null
 fi
 
 # --- pull-rootfs: the whole root filesystem, for a local UI harness -----------------------------
