@@ -87,6 +87,7 @@ impl Conf {
             .get("name")
             .cloned()
             .or_else(|| json_str(&vbt, "Default Device Name"))
+            .filter(|n| !n.is_empty())
             .unwrap_or_else(|| "Ioniq 5".to_string());
 
         let listen = get("listen", &format!("{IAP_SERVER_UUID}:iAP2,{CARPLAY_UUID}:CarPlay"))
