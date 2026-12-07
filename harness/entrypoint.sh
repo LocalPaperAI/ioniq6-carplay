@@ -24,6 +24,11 @@ echo "$DBUS_SESSION_BUS_ADDRESS" > /tmp/session.addr
 mkdir -p /usr/libexec
 ln -sfn /hu/usr/lib/weston /usr/lib/weston
 [ -e /usr/share/X11 ] || ln -sfn /hu/usr/share/X11 /usr/share/X11
+# fonts and compositor assets the OEM apps/desktop-shell expect at absolute paths
+[ -e /etc/fonts ] || ln -sfn /hu/etc/fonts /etc/fonts
+[ -e /usr/share/fonts ] || ln -sfn /hu/usr/share/fonts /usr/share/fonts
+[ -e /usr/share/weston ] || ln -sfn /hu/usr/share/weston /usr/share/weston
+[ -e /usr/share/icons ] || ln -sfn /hu/usr/share/icons /usr/share/icons
 for b in weston-desktop-shell weston-screenshooter weston-simple-im weston-keyboard; do
 	[ -e /usr/libexec/$b ] && continue
 	printf '#!/bin/sh\nexec /hu/lib/ld-linux-x86-64.so.2 --library-path /hu/usr/lib:/hu/lib:/hu/app/lib:/opt/unitlib/usr/lib/x86_64-linux-gnu /hu/usr/libexec/%s "$@"\n' "$b" > /usr/libexec/$b

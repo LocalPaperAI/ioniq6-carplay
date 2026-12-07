@@ -34,3 +34,8 @@ dist/
 wifi.txt
 iap2_ap.txt
 authorized_keys
+
+# bench artifacts (never commit): core dumps and pulled trees
+harness/triage/*core*
+core.*
+*.core
