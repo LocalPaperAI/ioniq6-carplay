@@ -82,6 +82,23 @@ if [ -f "$usb_root/capture-cluster" ]; then
 	fi
 fi
 
+# --- pull-vr: the vendor pieces the bench still needs (read-only) ------------------------------
+# /vr is a separate ext4 on the unit that the root tar did not cross (--one-file-system). It is where
+# the IAS shell's layout plugin lives. Media files are skipped: this is for the UI harness only.
+if [ -f "$usb_root/pull-vr" ]; then
+	O="$usb_root/vr-out"; rm -rf "$O"; mkdir -p "$O"
+	{ echo "== mounts"; grep -E ' /vr | /usr | /app ' /proc/mounts; echo "== sizes"; du -sh /vr /usr/lib/ias 2>/dev/null;
+	  echo "== ias plugin"; ls -l /usr/lib/ias 2>/dev/null | head -10; } > "$O/manifest.txt" 2>&1
+	if [ -d /vr ]; then
+		tar -C / -cf "$O/vr.tar" --exclude='vr/*.mp4' --exclude='vr/*.mkv' --exclude='vr/*.avi' \
+			--exclude='vr/*.iso' vr 2>"$O/vr.err" && log "pull-vr: /vr $(du -h "$O/vr.tar" | cut -f1)"
+	fi
+	{ [ -d /usr/lib/ias ] && tar -C / -cf "$O/usr-lib-ias.tar" usr/lib/ias; } 2>>"$O/vr.err"
+	{ [ -d /etc/xdg/weston ] && tar -C / -cf "$O/etc-weston.tar" etc/xdg/weston; } 2>>"$O/vr.err"
+	sync; log "pull-vr: done - $(ls "$O" | tr '\n' ' ')"
+	mv "$usb_root/pull-vr" "$usb_root/pull-vr.done" 2>/dev/null
+fi
+
 # --- pull-rootfs: the whole root filesystem, for a local UI harness -----------------------------
 # One tar of the root filesystem (--one-file-system: it does not follow into /Data, /rw_data or the
 # stick), plus the GENIVI persistence tree /Data/mnt-c. Stays on the user's stick, never in the repo.
