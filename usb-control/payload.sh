@@ -90,13 +90,18 @@ if [ -f "$usb_root/pull-rootfs" ]; then
 	{
 		echo "== uname"; uname -a
 		echo "== version"; cat /etc/version.txt 2>/dev/null
-		echo "== sizes"; for d in /app /usr/lib /lib /lib64 /usr/share/fonts /usr/share/qt5 /etc; do du -sh "$d" 2>/dev/null; done
-		echo "== layout"; ls -ld /lib /lib64 /usr/lib /usr/lib/x86_64-linux-gnu /usr/lib/qt5 /usr/qml 2>&1
+		echo "== sizes"; for d in /app /usr/lib /lib /lib64 /usr/share /Data/mnt-c /etc; do du -sh "$d" 2>/dev/null; done
+		echo "== layout"; ls -ld /lib /lib64 /usr/lib /usr/lib/x86_64-linux-gnu /usr/lib/qt5 /usr/qml /usr/share/icons /usr/libexec /Data/mnt-c 2>&1
 		echo "== stick free"; df -k "$usb_root" | tail -1
+		echo "== top level"; ls -la / | head -40
+		for b in /app/bin/AppHomeScreen /app/bin/AppLauncher /app/bin/AppSetup; do
+			echo "== ldd $b"; ldd "$b" 2>&1 | head -60; done
 	} > "$O/manifest.txt" 2>&1
 	INCS=""
-	for d in app usr/lib usr/share/fonts usr/share/qt5 usr/qml etc; do [ -e "/$d" ] && INCS="$INCS $d"; done
-	for d in lib/x86_64-linux-gnu lib64; do [ -e "/$d" ] && INCS="$INCS $d"; done
+	for d in app usr/lib usr/lib64 lib lib64 etc usr/share/fonts usr/share/qt5 usr/share/icons \
+	         usr/share/glib-2.0 usr/qml usr/libexec Data/mnt-c \
+	         usr/bin/pers_admin_svc usr/bin/busctl usr/bin/dbus-daemon usr/bin/dbus-launch usr/bin/dbus-send; do
+		[ -e "/$d" ] && INCS="$INCS $d"; done
 	log "pull-rootfs: tar$INCS -> $O/unit-rootfs.tar"
 	rm -f "$O/unit-rootfs.tar"
 	if tar -C / -cf "$O/unit-rootfs.tar" \
