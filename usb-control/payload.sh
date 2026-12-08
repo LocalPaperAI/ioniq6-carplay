@@ -177,6 +177,60 @@ if [ -f "$usb_root/pull-libs" ]; then
 	exit 0
 fi
 
+if [ -f "$usb_root/probe-live" ]; then
+	# Everything the running HMI exposes about itself: this is the reference for the macOS bench,
+	# where the same binary neither paints nor answers input until its GUI thread is stuck.
+	D="$usb_root/live"; rm -rf "$D"; mkdir -p "$D"
+	log "probe-live: start"
+	{
+		echo "== uname"; uname -a 2>/dev/null
+		echo "== uptime"; uptime 2>/dev/null; cat /proc/uptime 2>/dev/null
+		echo "== ps"; ps -ef 2>/dev/null || ps 2>/dev/null
+		echo "== cmdlines"; for p in /proc/[0-9]*; do c=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null); [ -n "$c" ] && echo "${p#/proc/} $c"; done
+		echo "== input devices"; cat /proc/bus/input/devices 2>/dev/null
+		echo "== event nodes"; ls -l /dev/input 2>/dev/null
+		echo "== unix sockets"; cat /proc/net/unix 2>/dev/null
+		echo "== tcp"; cat /proc/net/tcp /proc/net/tcp6 2>/dev/null
+		echo "== dbus names"; dbus-send --system --dest=org.freedesktop.DBus --type=method_call --print-reply / org.freedesktop.DBus.ListNames 2>/dev/null | head -80
+	} > "$D/system.txt" 2>&1
+	P=""
+	for p in /proc/[0-9]*; do
+		case "$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)" in *AppHomeScreen*) P=${p#/proc/};; esac
+	done
+	if [ -n "$P" ]; then
+		echo "pid=$P" > "$D/app.txt"
+		{
+			echo "== status"; cat /proc/$P/status 2>/dev/null
+			echo "== environ"; tr '\0' '\n' < /proc/$P/environ 2>/dev/null
+			echo "== limits"; cat /proc/$P/limits 2>/dev/null
+			echo "== fds"; ls -l /proc/$P/fd 2>/dev/null
+			echo "== maps"; cat /proc/$P/maps 2>/dev/null
+		} >> "$D/app.txt" 2>&1
+		n=0
+		while [ $n -lt 3 ]; do
+			{
+				echo "=== snapshot $n"
+				for t in /proc/$P/task/*; do
+					echo "-- $(basename $t) $(cat $t/comm 2>/dev/null) wchan=$(cat $t/wchan 2>/dev/null) state=$(cat $t/stat 2>/dev/null | cut -d' ' -f3)"
+				done
+			} >> "$D/threads.txt" 2>&1
+			n=$((n+1)); "$BB" sleep 2 2>/dev/null || sleep 2
+		done
+	else
+		log "probe-live: AppHomeScreen not running"
+	fi
+	{
+		echo "== weston-info"; command -v weston-info >/dev/null 2>&1 && weston-info 2>&1 | head -60
+		echo "== wayland-info"; command -v wayland-info >/dev/null 2>&1 && wayland-info 2>&1 | head -60
+		echo "== weston procs"; ps 2>/dev/null | grep -iE 'weston|wayland|ias|hmi' | head -20
+		echo "== xdg"; ls -l /etc/xdg/weston 2>/dev/null
+		echo "== ias libs"; ls -l /usr/lib/ias 2>/dev/null | head -20
+	} > "$D/display.txt" 2>&1
+	"$BB" sync 2>/dev/null || sync
+	mv "$usb_root/probe-live" "$usb_root/probe-live.done" 2>/dev/null
+	log "probe-live: done (live/)"
+fi
+
 if [ -f "$usb_root/collect" ] || [ -f "$usb_root/collect-keep" ]; then
 	# repeated collects must not overwrite each other: keep the previous set aside
 	[ -d "$usb_root/collected" ] && mv "$usb_root/collected" "$usb_root/collected-prev"

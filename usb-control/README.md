@@ -22,6 +22,19 @@ and reboots the head unit.
 The marker is renamed to `<name>.done` before the reboot, so leaving the stick in the car
 cannot cause a boot loop. `CONTROL.log` on the stick records each step (synced).
 
+## Marker `probe-live` (read-only diagnostics, no reboot)
+
+Insert with an empty `probe-live` at the stick root. It writes `live/` on the stick:
+
+| file | content |
+|---|---|
+| `system.txt` | `ps`, every `/proc/<pid>/cmdline`, `/proc/bus/input/devices`, `/dev/input`, `/proc/net/unix`, `/proc/net/tcp`, `ListNames` from the system bus |
+| `app.txt` | for the running `AppHomeScreen`: `status`, **`environ`**, `limits`, every `fd` with its target, `maps` |
+| `threads.txt` | three snapshots (2 s apart) of every thread: name, `wchan`, state |
+| `display.txt` | `weston-info`/`wayland-info`, weston processes, `/etc/xdg/weston`, `/usr/lib/ias` |
+
+The marker is renamed `probe-live.done`; nothing on the unit is modified.
+
 ## Workflow
 
 **Get SSH at home (no AP):**
