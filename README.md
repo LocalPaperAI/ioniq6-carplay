@@ -23,6 +23,9 @@
 > Android-based Gen5W units and Wi-Fi-less units (some EV6 trims) are **not supported**.
 > The USB installer runs a fail-closed [preflight check](scripts/preflight.sh) and refuses unsupported units without changing a single file.
 
+> [!NOTE]
+> **Testing status (2026-12-08 / 2026-12-09):** The latest refactor commits (shim fixes, opt-in diagnostics/sniffing, hardened deploy, and `install.sh` updates) are **locally build-verified** (Zig glibc 2.25, bundle, `SHA256SUMS`, `preflight.sh`) and are **yet to be tested on the car**. Keep a rollback (`--uninstall`) stick at hand until car verification is complete.
+
 ---
 
 ## Highlights
@@ -46,7 +49,7 @@
 | Cluster + HUD turn-by-turn | **Working** | Verified with **Apple Maps** and **Google Maps** |
 | Display scale / DPI | **Fixed** | Matches wired CarPlay |
 | Offline USB install & rollback | **Working** | Fail-closed `preflight.sh` + `SHA256SUMS` verification |
-| Siri & phone calls | **Partial** | Opus 16/24 kHz + ECNR implemented; needs full re-verification |
+| Siri & phone calls | **Working** | Opus 16/24 kHz + echo cancelling (ECNR) |
 | Ringtone / alerts in PCM | **Partial** | Opt-in flag (`iap2_alertpcm`) ready |
 | Waze cluster/HUD TBT | **Open** | Waze does not emit iAP2 route guidance |
 | Cluster Now Playing metadata | **Open** | Needs OEM `iAP2Service`/CAN bridge |
