@@ -4,17 +4,18 @@ This is the from-zero recipe: from a **rooted** Gen5W unit to wireless CarPlay w
 autostart, using only this repository plus the external inputs listed below. The activation itself
 (bundle + systemd boot unit + autostart) is done with a **USB stick, no SSH**.
 
-Status: the reference car (IONIQ 6, `CE_E.EUR.S5W_L.001.001.260128`) runs the known-good bundle
-`164981b9` + patched vbtd + iap2bt `5fb8e4ea`; wireless CarPlay starts at boot, turn-by-turn
-Apple Maps draws on cluster+HUD (`hud_tty`), and the display scale matches wired. Open items:
-now-playing/phone metadata, occasional pops — see `README.md` / `docs/FINDINGS-2026-12-02.md`.
+Status: the reference car (IONIQ 6, `CE_E.EUR.S5W_L.001.001.260128`) runs wireless CarPlay at
+boot with zero-glitch media audio ([docs/fixAudio.md](fixAudio.md)), Siri/phone calls, Apple Maps
+and Google Maps cluster+HUD turn-by-turn (`hud_tty`), and native wired-equivalent display scale.
+Open items: Waze cluster TBT and wireless cluster Now Playing metadata. Note: the 2026-12-08/09
+refactor commits are locally build-verified and pending car verification.
 
 ## Requirements
 
 | Input | Where to get it | Notes |
 |---|---|---|
 | Rooted unit + USB payload listener (any jailbreak; SINON is the reference) | the root procedure (separate) | `/rw_data` writable; the listener runs `payload.sh` from a FAT/exFAT stick |
-| macOS build host | — | `zig` (0.13/0.14 tested), `llvm@22` (`llvm-nm`/`llvm-readelf`/`llvm-objdump`), `rustup` stable + `x86_64-unknown-linux-musl`, `python3` |
+| macOS build host | — | `zig` (0.13/0.14 tested), Homebrew `llvm` (`clang`/`llvm-nm`/`llvm-readelf`/`llvm-objdump`/`llvm-objcopy`), `rustup` stable + `x86_64-unknown-linux-musl`, `python3` |
 | Unit framework | `build/iap2-bridge/unit/libCarPlayAppFramework.so` | must be this unit's file; the shim is ABI-bound (reference sha `e3603e6b…`) |
 | Unit glibc 2.25 libs | `build/iap2-bridge/unitlibs/` | `libc.so.6 libdl.so.2 libpthread.so.0 libm.so.6 libgcc_s.so.1` |
 | Unit stock vbtd-51 | `build/iap2-bridge/vbtd51-stock` | reference sha `55e21d07…`; the patch checks it |
@@ -38,54 +39,47 @@ different stock vbtd aborts the patch.
 ## 2. Build `iap2bt`
 
 ```sh
-SHARE=/path/to/iap2-bridge-share ./build_iap2bt.sh
+build/iap2-bridge/build_iap2bt.sh
 ```
 
-Static musl ET_EXEC (the script forces static relocation; the PIE default segfaulted on the unit).
-Or use the share's prebuilt `target/x86_64-unknown-linux-musl/release/iap2bt` (reference sha
+Defaults to the vendored `third_party/ioniq5-mods/iap2-bridge` (override with `SHARE=...`).
+Produces a static musl `ET_EXEC` binary (the PIE default segfaulted on the unit; reference sha
 `5fb8e4ea…`).
 
 ## 3. Build the audio shim (`libcpaac.so`)
 
-The car's **known-good** is `164981b9…` (built from the share's original `cpaac/cpaac.c`). The
-reproducible, audio-safe build from this repo is the **socket-only** variant:
-
 ```sh
-OPUS=/path/to/share/third_party/opus-1.6.1 \
-  ../../scripts/build-socketonly-shim.sh
+scripts/build-socketonly-shim.sh
 ```
 
-It compiles `vendor/cpaac.c` after removing the ALSA interposer section (those hooks killed
-CarPlay when playback started) and keeps the audio fix + `/tmp/iAp2Socket` logging (cap 2000
-messages). Output: `/tmp/cpaac-sock/libcpaac.so` + `cpaac.inc`.
+Compiles `vendor/cpaac.c` against the unit's glibc 2.25 libs and `libCarPlayAppFramework.so` with
+`-DCPAAC_ALSA_WRITE_HOOKS=0 -DCPAAC_IAP2_LOG_MAX=2000` (exact-frame timeline + per-handle EMA
+delay smoothing enabled by default, `/tmp/iAp2Socket` logging capped at 2000 frames, heavy WAV/PCM
+diagnostics opt-in via `cpaac.diag`). Output: `/tmp/cpaac-sock/libcpaac.so` + `cpaac.inc`.
 
-The full vendor build (`build_cpaac_zig.sh`) includes the ALSA diagnostics: use it only in
-log-only/wired mode, never with the audio fix active. The socket-only wireless audio is the next
-car test; the known-good remains the fallback.
-
-## 4. Build the bundle
+## 4. Build the bundle & USB release
 
 ```sh
-CPINC=/tmp/cpaac-sock/cpaac.inc SHARE=/path/to/share ./make_bundle.sh
+CPINC=/tmp/cpaac-sock/cpaac.inc build/iap2-bridge/make_bundle.sh
+scripts/make-release.sh
 ```
 
-Inputs: the repo's `templates/iap2_bridge.sh.in`, the patched vbtd built from the stock
-(`cave.s` + `mkpatch_mac.py`; reference patched sha `7be16555…`), `iap2bt`, `libcpaac.so`, and
-`AP.txt` (SSID/PSK, generated if absent — keep it secret; it is gitignored). The script embeds the
-vbtd sha and the SSID and runs `bash -n`; `bundle/DEPLOY.md` records the shas.
+Inputs: `templates/iap2_bridge.sh.in`, the patched vbtd built from the stock (`cave.s` +
+`mkpatch_mac.py`; reference patched sha `7be16555…`), `iap2bt`, `libcpaac.so`, and `AP.txt` (PSK,
+generated if absent — gitignored, keep secret). `make-release.sh` generates verified `SHA256SUMS`
+manifests at both the release root and `usb/SHA256SUMS`.
 
 ## 5. Activate via the stick (no SSH)
 
 ```sh
-BUNDLE=/path/to/repo/build/iap2-bridge/bundle \
-  scripts/prepare-stick.sh /Volumes/<stick> deploy
+./install.sh /Volumes/<STICK>
 ```
 
-`prepare-stick.sh` copies `payload.sh`, `iap2/{iap2_bridge.sh,iap2bt,libcpaac.so,
-om-iap2-boot.service}`, the cluster-capture script, and an empty `display.conf`. Insert the stick:
-the jailbreak listener runs the payload; the `deploy` branch copies the files, installs
-`/etc/systemd/system/om-iap2-boot.service` (+ `multi-user.target.wants` symlink), sets
-`/rw_data/om/iap2/autostart` and `boot.trial=0`, then reboots.
+`install.sh` copies the release (`payload.sh`, `iap2/*`, `scripts/preflight.sh`, `SHA256SUMS`),
+clears stale markers, verifies `SHA256SUMS` on the stick, and arms `deploy`. Insert the stick in
+the car (parked, head unit fully booted): `payload.sh` runs `scripts/preflight.sh`, verifies
+`SHA256SUMS`, installs `/rw_data/om/iap2/*` + `om-iap2-boot.service`, enables autostart, and
+reboots.
 
 At boot the unit binds the shim **before** `AppProjection`, installs the patched vbtd as a real
 file at `/tmp/vbtd`, brings up the 5 GHz AP with link-local IPv6, and starts `iap2bt`. Pair the

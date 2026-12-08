@@ -6,15 +6,16 @@ head unit, with media audio from the car's speakers. Everything below was tested
 > Reproducing from a clean checkout (unit inputs, build order, **no-SSH stick activation**, boot
 > unit install) is in `docs/REPRODUCE.md`; this RUNBOOK is the operating recipe.
 
-> TL;DR (IT): l'unità (IONIQ 6, `CE_E.EUR.S5W_L.001.001.260128`, rooted) ha `wlan0` in AP
-> `IONIQ6-CarPlay` (5 GHz ch149). Al boot un servizio systemd esegue `iap2_bridge.sh boot`:
-> bind di `libcpaac` sul framework AirPlay, vbtd patchato, AP, link-local IPv6, `iap2bt`.
-> Il telefono (BT "Ioniq 6") viene associato una volta; da lì CarPlay parte da solo.
-> Audio solo con il bind **prima** che parta `AppProjection` (non basta riavviarlo).
-> Accesso: il Mac si collega all'AP e usa SSH sull'IP di `wlan0` (nei nostri run
-> `192.168.68.150:2222`, lease `192.168.68.100-199`; upstream documenta `10.42.0.1`).
-> Limiti noti: audio che a volte gracchia, ~1 s di ritardo sui comandi, niente artista/brano
-> su cluster/HU. Dettagli e ipotesi in fondo.
+> **TL;DR:** The rooted unit (IONIQ 6, `CE_E.EUR.S5W_L.001.001.260128`) runs `wlan0` as a 5 GHz AP
+> (`IONIQ6-CarPlay`, ch149). At boot a systemd service runs `iap2_bridge.sh boot`: it bind-mounts
+> `libcpaac.so` over the AirPlay framework, installs the patched `vbtd`, brings up the AP + IPv6
+> link-local, and starts `iap2bt`. Pair the iPhone (BT "Ioniq 6") once; after that CarPlay starts
+> automatically. Media audio requires binding `libcpaac.so` **before** `AppProjection` starts (a
+> runtime restart is not enough). Audio pops are solved since 2026-12-06 (`docs/fixAudio.md`).
+> SSH access: either join the car's AP from the Mac (`192.168.68.150:2222` or `10.42.0.1:2222`),
+> or use the `disable-ap` USB marker to boot stock on home Wi-Fi.
+> Remaining known limits: ~1 s delay on car-initiated track changes, no cluster/HU Now Playing
+> metadata in wireless mode, and no Waze cluster/HUD TBT (Apple Maps and Google Maps work).
 
 ## 1. Scope and environment
 
@@ -43,12 +44,11 @@ Components and where they live:
 | stock `vbtd-51` | `55e21d077082e97f56fb113a1d3b216c0f2e63aa02fc4cd754a6593bc6cec9e0` | `/app/bin/vbtd-51` |
 | AirPlay framework (unit) | `e3603e6b0744cf07724cc5cc79ea01ea3d9207d7eaf37c544c7ce26536ecd7a2` | `/app/lib/libCarPlayAppFramework.so` |
 
-Source/build trees on the Mac:
+Source/build trees in this repository:
 
-- `~/dev/ioniq6/build/iap2-bridge/` — generator, vbtd patch data, cpaac build outputs,
-  bundle to deploy (`bundle/`).
-- `/tmp/mods/ioniq5-mods-share/iap2-bridge/` — the upstream share (script template,
-  `cpaac/cpaac.c`, `src/*.rs`, `Cargo.toml`, third_party/opus).
+- `build/iap2-bridge/` — generator, vbtd patch data, cpaac build outputs, bundle to deploy (`bundle/`).
+- `third_party/ioniq5-mods/iap2-bridge/` — vendored upstream share (`iap2bt` Rust source, `Cargo.toml`, `third_party/opus-1.6.1`).
+- `vendor/cpaac.c` & `templates/iap2_bridge.sh.in` — modified shim and orchestration script.
 
 ## 2. Data path
 

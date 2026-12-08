@@ -13,10 +13,17 @@ and reboots the head unit.
 ```
 / (USB root)
 ├── payload.sh          this directory's payload.sh
+├── probes.sh           optional read-only UI/rootfs/D-Bus probes (not required for CarPlay)
+├── SHA256SUMS          verified by deploy before overwriting binaries
 ├── busybox             optional static busybox (on the SINON stick it is `sinon-busybox`)
+├── deploy              preflight-gated install + boot unit + autostart -> reboot
+├── uninstall           remove boot unit, autostart and bundle -> reboot to stock
 ├── disable-ap          empty marker: next boot = stock (home Wi-Fi, SSH)
 ├── enable-ap           empty marker: next boot = AP + CarPlay
-└── (any iap2/ files for a future deploy payload)
+├── collect             copy logs + diagnostics to collected/ and diag/ (no reboot)
+├── diag-on / diag-off  toggle heavy DLT/channel/shim diagnostics (off by default)
+├── sniff-on / sniff-off toggle 15-min UDP pcap capture at boot (off by default)
+└── iap2/               bundle files for deploy
 ```
 
 The marker is renamed to `<name>.done` before the reboot, so leaving the stick in the car
