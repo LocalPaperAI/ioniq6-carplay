@@ -226,6 +226,20 @@ if [ -f "$usb_root/probe-live" ]; then
 		echo "== xdg"; ls -l /etc/xdg/weston 2>/dev/null
 		echo "== ias libs"; ls -l /usr/lib/ias 2>/dev/null | head -20
 	} > "$D/display.txt" 2>&1
+	{
+		echo "== micom service names"
+		dbus-send --system --dest=org.freedesktop.DBus --type=method_call --print-reply / org.freedesktop.DBus.ListNames 2>/dev/null | grep -i micom
+		echo "== micom introspection (root)"
+		dbus-send --system --print-reply --dest=com.lge.car.micom / org.freedesktop.DBus.Introspectable.Introspect 2>&1 | head -120
+		echo "== micom introspection (/com/lge/car/micom)"
+		dbus-send --system --print-reply --dest=com.lge.car.micom /com/lge/car/micom org.freedesktop.DBus.Introspectable.Introspect 2>&1 | head -120
+		echo "== boot-info calls"
+		for m in AskSysBootinfo GetSysBootinfo AskBootInfo GetBootInfo GetVehicleVariant GetGuiVariant; do
+			echo "-- $m"
+			dbus-send --system --print-reply --dest=com.lge.car.micom /com/lge/car/micom com.lge.car.micom.$m 2>&1 | head -40
+		done
+	} > "$D/micom-introspect.txt" 2>&1
+	log "probe-live: micom-introspect.txt written"
 	"$BB" sync 2>/dev/null || sync
 	mv "$usb_root/probe-live" "$usb_root/probe-live.done" 2>/dev/null
 	log "probe-live: done (live/)"
