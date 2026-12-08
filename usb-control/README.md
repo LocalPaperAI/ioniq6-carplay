@@ -24,6 +24,7 @@ cannot cause a boot loop. `CONTROL.log` on the stick records each step (synced).
 
 ## Marker `probe-live` (read-only diagnostics, no reboot)
 
+Requires optional `usb-control/probes.sh` placed alongside `payload.sh` on the stick.
 Insert with an empty `probe-live` at the stick root. It writes `live/` on the stick:
 
 | file | content |

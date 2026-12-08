@@ -32,6 +32,7 @@ install -m 755 "$D/install.sh" "$OUT/install.sh"
 for f in docs/INSTALL.md docs/SUPPORTED.md AGENTS.md README.md LICENSE NOTICE.md; do
 	if [ -s "$D/$f" ]; then install -m 644 "$D/$f" "$OUT/$f"; else echo "warn: missing $D/$f"; fi
 done
+( cd "$OUT/usb" && find . -type f ! -name SHA256SUMS | sed 's|^\./||' | sort | xargs shasum -a 256 > SHA256SUMS )
 ( cd "$OUT" && find usb -type f | sort | xargs shasum -a 256 > SHA256SUMS )
 echo "release: $OUT"
 ( cd "$OUT" && shasum -a 256 -c SHA256SUMS >/dev/null && echo "SHA256SUMS OK" )

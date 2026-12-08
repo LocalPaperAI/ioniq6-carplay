@@ -1,22 +1,21 @@
 #!/bin/sh
-# USB payload for the SINON listener (or any jailbreak that runs `payload.sh` from the stick):
-# switch the wireless-CarPlay bridge between AP mode and stock mode, offline (no network
-# touched). Put this at the USB stick root as `payload.sh`, next to a static busybox
-# (`sinon-busybox`, `busybox`, or the unit's `/bin/busybox`) and with one empty marker at the root:
+# USB payload for the head unit's jailbreak listener (SINON or any listener that runs payload.sh
+# as root from the USB stick). Drives CarPlay deployment, offline AP/stock toggling, live audio
+# A/B switches, log collection, and clean rollback.
 #
-#   disable-ap   remove /rw_data/om/iap2/autostart, then reboot -> stock boot, joins the home
-#                Wi-Fi, SSH as usual (no need to join the car's AP)
-#   enable-ap    create the autostart flag and reset the trial counter, then reboot -> AP/CarPlay
-#   sniff-on     remove /rw_data/om/iap2/nosniff, then reboot -> 15-min UDP capture at boot
-#   sniff-off    create /rw_data/om/iap2/nosniff, then reboot -> no UDP capture
-#   uninstall    remove the boot unit, autostart and bundle, then reboot -> stock
-#
-# The deploy branch runs scripts/preflight.sh first (supported unit + Broadcom Wi-Fi radio +
-# the stock vbtd/framework hashes); a refused deploy changes nothing and leaves INSTALL.log
-# on the stick.
-#
-# The marker is renamed to <marker>.done before rebooting, so a stick left in the car cannot
-# cause a boot loop. Log: CONTROL.log on the stick (synced on every line).
+# Key markers (empty files at the stick root; renamed to <marker>.done after running):
+#   deploy         preflight gate -> install bundle + boot unit + autostart -> reboot
+#   uninstall      remove boot unit, autostart and bundle -> reboot to stock
+#   disable-ap     remove autostart -> reboot to stock (home Wi-Fi + SSH)
+#   enable-ap      enable autostart + reset trial -> reboot to wireless CarPlay AP
+#   collect        copy logs + system diagnostics to collected/ and diag/ (no reboot)
+#   collect-keep   same as collect, stays armed across inserts
+#   finalize       reset audio config to compiled defaults, re-arm autostart, dump state
+#   diag-on/off    enable/disable heavy DLT/channel/shim diagnostics (off by default)
+#   sniff-on/off   enable/disable 15-min UDP pcap capture at boot (off by default)
+#   frames-on/off  live exact-frame playout timeline toggle (default: on)
+#   delay-on/off   live snd_pcm_delay EMA smoothing toggle (default: 500 ms)
+#   reboot         reboot the head unit cleanly (no pinhole)
 
 usb_root=$1
 if [ -z "$usb_root" ] || [ ! -d "$usb_root" ]; then
@@ -28,7 +27,7 @@ if [ ! -f "$usb_root/payload.sh" ]; then
 	done
 fi
 
-# exFAT has no exec bit; use the stick's static busybox (the vendor one lacks sync/date/...)
+# exFAT has no execute bit; stage static busybox into /tmp if provided on the stick.
 if [ -f "$usb_root/sinon-busybox" ]; then BB="$usb_root/sinon-busybox"
 elif [ -f "$usb_root/busybox" ]; then BB="$usb_root/busybox"
 else BB=/bin/busybox; fi
@@ -41,9 +40,17 @@ reboot_hu() {
 	"$BB" sync 2>/dev/null || sync
 	/sbin/reboot 2>/dev/null || systemctl reboot 2>/dev/null || reboot
 }
+open_smack() {
+	chmod 666 "$1" 2>/dev/null
+	chsmack -a '*' "$1" 2>/dev/null
+}
 
 log "=== control start usb_root=[$usb_root] bb=[$BB]"
 
+# Optional read-only reverse-engineering probes (only if placed on the stick).
+[ -f "$usb_root/probes.sh" ] && . "$usb_root/probes.sh"
+
+# ---- HUD demo & cluster D-Bus capture (no reboot) ------------------------------------------
 if [ -f "$usb_root/hud-demo" ]; then
 	BIN=/rw_data/om/iap2/iap2bt
 	if [ -x "$BIN" ]; then
@@ -82,73 +89,7 @@ if [ -f "$usb_root/capture-cluster" ]; then
 	fi
 fi
 
-# --- pull-all: every partition the bench may need, one tar each (read-only) --------------------
-# The root tar uses --one-file-system, so the separate ext4 mounts (/vr, /rw_data, /Data/*, /update,
-# /log_data, /voicememo) were never taken; that is where the vendor shell plugin and the seeded app
-# databases live. One insert, one tar per mount, media excluded, /navi (maps, 36 GB) skipped.
-if [ -f "$usb_root/pull-all" ]; then
-	O="$usb_root/all-out"; rm -rf "$O"; mkdir -p "$O"
-	{
-		echo "== mounts"; grep -E '^/dev/|^tmpfs' /proc/mounts | awk '{print $2, $3, $4}' | head -40
-		echo "== sizes"; for m in /vr /rw_data /Data /update /log_data /voicememo /navi; do du -sh "$m" 2>/dev/null; done
-		echo "== ias"; ls -l /usr/lib/ias 2>/dev/null | head
-	} > "$O/manifest.txt" 2>&1
-	SKIP=" / /proc /sys /dev /run /tmp /media /mnt /navi /boot "
-	for mp in $(awk '{print $2}' /proc/mounts); do
-		case "$SKIP" in *" $mp "*) continue;; esac
-		case "$mp" in /usr/lib/ias) continue;; esac
-		[ -d "$mp" ] || continue
-		name=$(echo "$mp" | sed 's|^/||; s|/|_|g'); [ -n "$name" ] || name=root
-		size=$(du -sm "$mp" 2>/dev/null | cut -f1)
-		if [ "${size:-0}" -gt 6000 ]; then log "pull-all: SKIP $mp (${size} MB)"; continue; fi
-		tar -C / -cf "$O/$name.tar" --exclude='*.mp4' --exclude='*.mkv' --exclude='*.avi' \
-			--exclude='*.iso' --exclude='*.zip' --exclude='*.gz' --exclude='*.log' \
-			".$mp" 2>>"$O/all.err" && log "pull-all: $mp -> $name.tar ($(du -h "$O/$name.tar" | cut -f1))"
-	done
-	{ [ -d /usr/lib/ias ] && tar -C / -cf "$O/usr-lib-ias.tar" usr/lib/ias; } 2>>"$O/all.err"
-	sync; log "pull-all: done - $(ls "$O" | tr '\n' ' ')"
-	mv "$usb_root/pull-all" "$usb_root/pull-all.done" 2>/dev/null
-fi
-
-# --- pull-rootfs: the whole root filesystem, for a local UI harness -----------------------------
-# One tar of the root filesystem (--one-file-system: it does not follow into /Data, /rw_data or the
-# stick), plus the GENIVI persistence tree /Data/mnt-c. Stays on the user's stick, never in the repo.
-if [ -f "$usb_root/pull-rootfs" ]; then
-	O="$usb_root/rootfs-out"; mkdir -p "$O"
-	{
-		echo "== uname"; uname -a
-		echo "== version"; cat /etc/version.txt 2>/dev/null
-		echo "== mounts"; cat /proc/mounts | awk '{print $2, $3}' | head -30
-		echo "== df"; df -h | head -12
-		echo "== sizes"; for d in /app /usr /lib /opt /navi /Data/mnt-c /etc; do du -sh "$d" 2>/dev/null; done
-		echo "== layout"; ls -ld /lib /lib64 /usr/lib /usr/lib/x86_64-linux-gnu /usr/lib/qt5 /usr/qml /usr/share/icons /usr/libexec /Data/mnt-c 2>&1
-		echo "== top level"; ls -la / | head -40
-		for b in /app/bin/AppHomeScreen /app/bin/AppLauncher /app/bin/AppSetup; do
-			echo "== ldd $b"; ldd "$b" 2>&1 | head -60; done
-	} > "$O/manifest.txt" 2>&1
-	log "pull-rootfs: tar / (one file system) -> $O/unit-rootfs.tar"
-	rm -f "$O/unit-rootfs.tar"
-	if tar --one-file-system -C / -cf "$O/unit-rootfs.tar" \
-			--exclude='./lost+found' --exclude='./proc' --exclude='./sys' --exclude='./dev' \
-			--exclude='./run' --exclude='./tmp' --exclude='./media' --exclude='./mnt' \
-			--exclude='./lib/modules' --exclude='./usr/lib/modules' --exclude='./usr/lib/opkg' \
-			--exclude='./lib/opkg' --exclude='./usr/lib/debug' --exclude='./usr/lib/firmware' \
-			--exclude='*.a' --exclude='*/__pycache__' . 2>"$O/tar.err"; then
-		log "pull-rootfs: root done $(du -h "$O/unit-rootfs.tar" | cut -f1) ($(wc -l < "$O/tar.err") warnings)"
-	else
-		log "pull-rootfs: tar FAILED - see rootfs-out/tar.err"
-	fi
-	if [ -d /Data/mnt-c ]; then
-		tar -C /Data -cf "$O/unit-data-mnt-c.tar" mnt-c 2>>"$O/tar.err" && \
-			log "pull-rootfs: /Data/mnt-c done $(du -h "$O/unit-data-mnt-c.tar" | cut -f1)"
-	fi
-	sync
-	mv "$usb_root/pull-rootfs" "$usb_root/pull-rootfs.done" 2>/dev/null
-fi
-
-# --- pull the receiver binaries for offline RE (no SSH) -------------------------------------
-# Copies the media framework (where the play position is computed), libAirPlay, the launcher and a
-# manifest of /app/lib, so the position arithmetic can be reversed on the Mac. No reboot.
+# ---- Pull receiver libraries for offline RE (no reboot) ------------------------------------
 if [ -f "$usb_root/pull-libs" ]; then
 	OUT="$usb_root/libtake"
 	rm -rf "$OUT"; mkdir -p "$OUT"
@@ -157,7 +98,6 @@ if [ -f "$usb_root/pull-libs" ]; then
 	for f in /app/lib/libCarPlayMediaFramework.so /app/lib/libAirPlay.so /app/lib/libCarPlayAppFramework.so; do
 		[ -f "$f" ] && $C "$f" "$OUT"/ && log "libtake: $(basename "$f")"
 	done
-	# the genuine framework, when the bridge has it bound over /app/lib
 	[ -f /rw_data/om/a/libCarPlayAppFramework.real.so ] && $C /rw_data/om/a/libCarPlayAppFramework.real.so "$OUT"/libCarPlayAppFramework.real.so && log "libtake: genuine framework copy"
 	for f in /app/lib/*CarPlay*.so* /app/lib/*AirPlay*.so* /app/lib/*Media*.so* /app/lib/*Audio*.so* /app/lib/libasound*; do
 		[ -f "$f" ] && [ ! -f "$OUT/$(basename "$f")" ] && $C "$f" "$OUT"/ 2>/dev/null
@@ -177,86 +117,23 @@ if [ -f "$usb_root/pull-libs" ]; then
 	exit 0
 fi
 
-if [ -f "$usb_root/probe-live" ]; then
-	# Everything the running HMI exposes about itself: this is the reference for the macOS bench,
-	# where the same binary neither paints nor answers input until its GUI thread is stuck.
-	D="$usb_root/live"; rm -rf "$D"; mkdir -p "$D"
-	log "probe-live: start"
-	{
-		echo "== uname"; uname -a 2>/dev/null
-		echo "== uptime"; uptime 2>/dev/null; cat /proc/uptime 2>/dev/null
-		echo "== ps"; ps -ef 2>/dev/null || ps 2>/dev/null
-		echo "== cmdlines"; for p in /proc/[0-9]*; do c=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null); [ -n "$c" ] && echo "${p#/proc/} $c"; done
-		echo "== input devices"; cat /proc/bus/input/devices 2>/dev/null
-		echo "== event nodes"; ls -l /dev/input 2>/dev/null
-		echo "== unix sockets"; cat /proc/net/unix 2>/dev/null
-		echo "== tcp"; cat /proc/net/tcp /proc/net/tcp6 2>/dev/null
-		echo "== dbus names"; dbus-send --system --dest=org.freedesktop.DBus --type=method_call --print-reply / org.freedesktop.DBus.ListNames 2>/dev/null | head -80
-	} > "$D/system.txt" 2>&1
-	P=""
-	for p in /proc/[0-9]*; do
-		case "$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)" in *AppHomeScreen*) P=${p#/proc/};; esac
-	done
-	if [ -n "$P" ]; then
-		echo "pid=$P" > "$D/app.txt"
-		{
-			echo "== status"; cat /proc/$P/status 2>/dev/null
-			echo "== environ"; tr '\0' '\n' < /proc/$P/environ 2>/dev/null
-			echo "== limits"; cat /proc/$P/limits 2>/dev/null
-			echo "== fds"; ls -l /proc/$P/fd 2>/dev/null
-			echo "== maps"; cat /proc/$P/maps 2>/dev/null
-		} >> "$D/app.txt" 2>&1
-		n=0
-		while [ $n -lt 3 ]; do
-			{
-				echo "=== snapshot $n"
-				for t in /proc/$P/task/*; do
-					echo "-- $(basename $t) $(cat $t/comm 2>/dev/null) wchan=$(cat $t/wchan 2>/dev/null) state=$(cat $t/stat 2>/dev/null | cut -d' ' -f3)"
-				done
-			} >> "$D/threads.txt" 2>&1
-			n=$((n+1)); "$BB" sleep 2 2>/dev/null || sleep 2
-		done
-	else
-		log "probe-live: AppHomeScreen not running"
-	fi
-	{
-		echo "== weston-info"; command -v weston-info >/dev/null 2>&1 && weston-info 2>&1 | head -60
-		echo "== wayland-info"; command -v wayland-info >/dev/null 2>&1 && wayland-info 2>&1 | head -60
-		echo "== weston procs"; ps 2>/dev/null | grep -iE 'weston|wayland|ias|hmi' | head -20
-		echo "== xdg"; ls -l /etc/xdg/weston 2>/dev/null
-		echo "== ias libs"; ls -l /usr/lib/ias 2>/dev/null | head -20
-	} > "$D/display.txt" 2>&1
-	{
-		echo "== micom service names"
-		dbus-send --system --dest=org.freedesktop.DBus --type=method_call --print-reply / org.freedesktop.DBus.ListNames 2>/dev/null | grep -i micom
-		echo "== micom introspection (root)"
-		dbus-send --system --print-reply --dest=com.lge.car.micom / org.freedesktop.DBus.Introspectable.Introspect 2>&1 | head -120
-		echo "== micom introspection (/com/lge/car/micom)"
-		dbus-send --system --print-reply --dest=com.lge.car.micom /com/lge/car/micom org.freedesktop.DBus.Introspectable.Introspect 2>&1 | head -120
-		echo "== boot-info calls"
-		for m in AskSysBootinfo GetSysBootinfo AskBootInfo GetBootInfo GetVehicleVariant GetGuiVariant; do
-			echo "-- $m"
-			dbus-send --system --print-reply --dest=com.lge.car.micom /com/lge/car/micom com.lge.car.micom.$m 2>&1 | head -40
-		done
-	} > "$D/micom-introspect.txt" 2>&1
-	log "probe-live: micom-introspect.txt written"
-	"$BB" sync 2>/dev/null || sync
-	mv "$usb_root/probe-live" "$usb_root/probe-live.done" 2>/dev/null
-	log "probe-live: done (live/)"
-fi
-
+# ---- Log & diagnostics collection (no reboot) ----------------------------------------------
 if [ -f "$usb_root/collect" ] || [ -f "$usb_root/collect-keep" ]; then
-	# repeated collects must not overwrite each other: keep the previous set aside
-	[ -d "$usb_root/collected" ] && mv "$usb_root/collected" "$usb_root/collected-prev"
+	if [ -d "$usb_root/collected" ]; then
+		rm -rf "$usb_root/collected-prev"
+		mv "$usb_root/collected" "$usb_root/collected-prev"
+	fi
 	mkdir -p "$usb_root/collected"
 	for f in cpaac-live.log iap2bt.log iap2-bridge-boot.log iap2-on.out cluster-dbus.log iap2-udp.pcap iap2-ap.log; do
 		[ -f "/rw_data/om/$f" ] && { cp "/rw_data/om/$f" "$usb_root/collected/$f" && log "collected $f"; }
 	done
 	[ -f /run/iap2bt/cpaac.log ] && { cp /run/iap2bt/cpaac.log "$usb_root/collected/cpaac-run.log"; log "collected cpaac-run.log"; }
+	for f in /run/iap2bt/iap2-chanmon.log /rw_data/om/iap2-chanmon.log; do
+		[ -f "$f" ] && { cp "$f" "$usb_root/collected/chanmon.log"; log "collected chanmon.log"; break; }
+	done
 	for f in settings-capture.log settings-capture-sys.log settings-capture.done; do
 		[ -f "/rw_data/om/$f" ] && { cp "/rw_data/om/$f" "$usb_root/collected/$f"; log "collected $f"; }
 	done
-	[ -f /rw_data/om/iap2-chanmon.log ] && { cp /rw_data/om/iap2-chanmon.log "$usb_root/collected/chanmon.log"; log "collected chanmon.log"; }
 	[ -f /tmp/cluster-capture.out ] && { cp /tmp/cluster-capture.out "$usb_root/collected/cluster-capture.out"; log "collected cluster-capture.out"; }
 	mkdir -p "$usb_root/diag"
 	{
@@ -294,18 +171,12 @@ if [ -f "$usb_root/collect" ] || [ -f "$usb_root/collect-keep" ]; then
 		log "collect done (collect-keep stays armed for the next insert)"
 	else
 		mv "$usb_root/collect" "$usb_root/collect.done" 2>/dev/null
-		log "collect done (no reboot, diag/display.txt written)"
+		log "collect done (no reboot)"
 	fi
-	# A deploy in the same insert follows: the collect above already saved the PREVIOUS boot's logs
-	# (cpaac-live.log carries the last descriptor/playout), then the deploy replaces the bundle.
 	[ -f "$usb_root/deploy" ] && log "collect done - deploy follows in this insert"
-	# fall through: an ADAS marker in the same insert runs next (the lane block exits when it acts)
 fi
 
-# --- audio-thread priority A/B (opt-in, no reboot) -----------------------------------------
-# The 102 read thread is the one that logs `jump: ... tid N`; its wake-up cadence is what the
-# play position follows, so this A/B raises it to SCHED_FIFO 30 (rt-on) or back to normal (rt-off).
-# rt-on also re-arms a collect marker: insert once to apply, play, insert again to collect after.
+# ---- Live audio A/B switches (no reboot) ---------------------------------------------------
 if [ -f "$usb_root/rt-on" ] || [ -f "$usb_root/rt-off" ]; then
 	tid=$(grep -a 'jump: sample' /run/iap2bt/cpaac.log 2>/dev/null | tail -1 | sed -n 's/.*tid \([0-9]*\).*/\1/p')
 	[ -n "$tid" ] || tid=$(grep -a 'decode ran on tid' /run/iap2bt/cpaac.log 2>/dev/null | tail -1 | sed -n 's/.*tid \([0-9]*\).*/\1/p')
@@ -315,26 +186,22 @@ if [ -f "$usb_root/rt-on" ] || [ -f "$usb_root/rt-off" ]; then
 		log "rt: chrt not present on the unit - cannot change the scheduler"
 	else
 		if [ -f "$usb_root/rt-on" ]; then chrt -f -p 30 "$tid" 2>/dev/null; else chrt -o -p 0 "$tid" 2>/dev/null; fi
-		log "rt: $( [ -f "$usb_root/rt-on" ] && echo FIFO-30 || echo other-0 ) on tid $tid up $(cut -d' ' -f1 /proc/uptime) -> $(chrt -p "$tid" 2>&1 | tr '\n' ' ')"
+		log "rt: $( [ -f "$usb_root/rt-on" ] && echo FIFO-30 || echo other-0 ) on tid $tid -> $(chrt -p "$tid" 2>&1 | tr '\n' ' ')"
 		mv "$usb_root/rt-on" "$usb_root/rt-on.done" 2>/dev/null
 		mv "$usb_root/rt-off" "$usb_root/rt-off.done" 2>/dev/null
-		[ -f "$usb_root/rt-on.done" ] && : > "$usb_root/collect" && log "rt: a collect marker is armed for the next insert"
+		[ -f "$usb_root/rt-on.done" ] && : > "$usb_root/collect" && log "rt: collect armed for next insert"
 	fi
 	exit 0
 fi
 
-# --- delay smoothing, live (no reboot) -----------------------------------------------------
-# The caller's position is samplesWritten - snd_pcm_delay(), and that delay moves in whole ms; the
-# shim can return a smoothed one (cpaac.delay ema_ms). delay-off = real value, delay-on = 500 ms.
-# frames-on/off: exact-frame timeline (cpaac.smooth frames=1), live.
 if [ -f "$usb_root/frames-on" ] || [ -f "$usb_root/frames-off" ]; then
 	if [ -f "$usb_root/frames-on" ]; then FV=1; else FV=0; fi
 	mkdir -p /rw_data/om/iap2 /run/iap2bt
 	printf 'max_ms=0\nframes=%s\n' "$FV" > /rw_data/om/iap2/smooth.conf
 	cp /rw_data/om/iap2/smooth.conf /run/iap2bt/cpaac.smooth
-	chmod 666 /run/iap2bt/cpaac.smooth 2>/dev/null
-	chsmack -a '*' /run/iap2bt/cpaac.smooth 2>/dev/null
-	log "frames: $FV written live (run + persistent); shim reads: '$(cat /run/iap2bt/cpaac.smooth 2>&1 | tr '\n' ' ')'"
+	open_smack /rw_data/om/iap2/smooth.conf
+	open_smack /run/iap2bt/cpaac.smooth
+	log "frames: $FV written live (run + persistent)"
 	for m in frames-on frames-off; do mv "$usb_root/$m" "$usb_root/$m.done" 2>/dev/null; done
 	exit 0
 fi
@@ -344,84 +211,57 @@ if [ -f "$usb_root/delay-off" ] || [ -f "$usb_root/delay-on" ]; then
 	mkdir -p /rw_data/om/iap2 /run/iap2bt
 	printf 'ema_ms=%s\n' "$DV" > /rw_data/om/iap2/delay.conf
 	printf 'ema_ms=%s\n' "$DV" > /run/iap2bt/cpaac.delay
-	chmod 666 /run/iap2bt/cpaac.delay 2>/dev/null
-	chsmack -a '*' /run/iap2bt/cpaac.delay 2>/dev/null
-	log "delay: ema_ms=$DV written live (run + persistent); shim reads: '$(cat /run/iap2bt/cpaac.delay 2>&1 | tr -d '\n')'"
+	open_smack /rw_data/om/iap2/delay.conf
+	open_smack /run/iap2bt/cpaac.delay
+	log "delay: ema_ms=$DV written live (run + persistent)"
 	for m in delay-off delay-on; do mv "$usb_root/$m" "$usb_root/$m.done" 2>/dev/null; done
 	exit 0
 fi
 
-# --- probe-ui3: the launcher's app registry and the ADAS/speed-warning settings (read-only) ---
-if [ -f "$usb_root/probe-ui3" ]; then
-	O="$usb_root/probe-ui3-out"; rm -rf "$O"; mkdir -p "$O"
-	{ echo "== vehicle_settings.json"; head -c 20000 /app/share/AppSetup/data/vehicle_settings.json 2>&1;
-	  echo; echo "== grep"; grep -inE 'speed|limit|isa|slw|warn|adas|lane' /app/share/AppSetup/data/vehicle_settings.json 2>/dev/null | head -60; } > "$O/vehicle-settings.txt"
-	{ echo "== /app/share (all)"; ls /app/share 2>&1;
-	  echo "== AppLauncher dir"; ls -la /app/share/AppLauncher 2>&1;
-	  echo "== json/xml under /app/share"; find /app/share -maxdepth 2 \( -name '*.json' -o -name '*.xml' \) 2>/dev/null | head -80; } > "$O/share2.txt"
-	strings /app/bin/AppLauncher 2>/dev/null | grep -iE 'appData|applist|\.json|\.xml|/app/share|/rw_data|group' | head -80 > "$O/applauncher-paths.txt"
-	{ echo "== /rw_data/app_data/AppLauncher"; ls -la /rw_data/app_data/AppLauncher 2>&1; } > "$O/rw-applauncher.txt"
-	{ echo "== tree"; busctl tree com.lge.avn.applauncher 2>&1 | head -20;
-	  for p in $(busctl tree com.lge.avn.applauncher 2>/dev/null | grep '^ */' | head -5); do echo "-- $p"; busctl introspect com.lge.avn.applauncher "$p" 2>&1 | head -25; done; } > "$O/applauncher-dbus.txt"
-	sync; log "probe-ui3: $(find "$O" -type f | wc -l) files"
-	mv "$usb_root/probe-ui3" "$usb_root/probe-ui3.done" 2>/dev/null
+if [ -f "$usb_root/smooth-off" ] || [ -f "$usb_root/smooth-max3" ] || [ -f "$usb_root/smooth-max6" ] || [ -f "$usb_root/smooth-max15" ]; then
+	if   [ -f "$usb_root/smooth-off" ];   then SMV=0
+	elif [ -f "$usb_root/smooth-max3" ];  then SMV=3
+	elif [ -f "$usb_root/smooth-max6" ];  then SMV=6
+	else SMV=15; fi
+	mkdir -p /rw_data/om/iap2 /run/iap2bt
+	printf 'max_ms=%s\n' "$SMV" > /rw_data/om/iap2/smooth.conf
+	printf 'max_ms=%s\n' "$SMV" > /run/iap2bt/cpaac.smooth
+	open_smack /rw_data/om/iap2/smooth.conf
+	open_smack /run/iap2bt/cpaac.smooth
+	log "smooth: max_ms=$SMV written live (run + persistent)"
+	for m in smooth-off smooth-max3 smooth-max6 smooth-max15; do mv "$usb_root/$m" "$usb_root/$m.done" 2>/dev/null; done
+	exit 0
 fi
 
-# --- capture-settings: record the DBus traffic while the settings are changed by hand ---------
-# Insert this stick, then change the ADAS / speed-warning settings on screen; the session-bus and
-# system-bus traffic is recorded for 100 s. Insert again with `collect` to take the logs.
-if [ -f "$usb_root/capture-settings" ]; then
-	SES=$(sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p' /tmp/session_appmgr.env 2>/dev/null | head -1)
-	cat > /tmp/capture-settings.sh <<'CAPEOF'
-#!/bin/sh
-SES="$1"
-: > /rw_data/om/settings-capture.log
-: > /rw_data/om/settings-capture-sys.log
-chmod 666 /rw_data/om/settings-capture.log /rw_data/om/settings-capture-sys.log 2>/dev/null
-busctl --address="$SES" monitor >> /rw_data/om/settings-capture.log 2>&1 &
-P1=$!
-busctl monitor >> /rw_data/om/settings-capture-sys.log 2>&1 &
-P2=$!
-sleep 100
-kill $P1 $P2 2>/dev/null
-echo "capture done" > /rw_data/om/settings-capture.done
-CAPEOF
-	chmod 755 /tmp/capture-settings.sh
-	[ -f /rw_data/om/settings-capture.pid ] && kill "$(cat /rw_data/om/settings-capture.pid)" 2>/dev/null
-	rm -f /rw_data/om/settings-capture.done
-	setsid /tmp/capture-settings.sh "$SES" >/dev/null 2>&1 &
-	echo $! > /rw_data/om/settings-capture.pid
-	log "capture-settings: recording session+system bus for 100 s - change the setting on screen now"
-	: > "$usb_root/collect"   # armed: the next insert takes the logs
-	mv "$usb_root/capture-settings" "$usb_root/capture-settings.done" 2>/dev/null
+if [ -f "$usb_root/margin-off" ] || [ -f "$usb_root/margin-on" ]; then
+	if [ -f "$usb_root/margin-off" ]; then MV=0; else MV=40; fi
+	mkdir -p /rw_data/om/iap2 /run/iap2bt
+	printf 'extra_ms=%s\n' "$MV" > /rw_data/om/iap2/margin.conf
+	printf 'extra_ms=%s\n' "$MV" > /run/iap2bt/cpaac.margin
+	open_smack /rw_data/om/iap2/margin.conf
+	open_smack /run/iap2bt/cpaac.margin
+	log "margin: extra_ms=$MV written live (run + persistent)"
+	for m in margin-off margin-on; do mv "$usb_root/$m" "$usb_root/$m.done" 2>/dev/null; done
+	exit 0
 fi
 
-# --- probe-ui4: launcher on the session bus, and where ADAS/speed-warning settings persist ------
-if [ -f "$usb_root/probe-ui4" ]; then
-	O="$usb_root/probe-ui4-out"; rm -rf "$O"; mkdir -p "$O"
-	SES=$(sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p' /tmp/session_appmgr.env 2>/dev/null | head -1)
-	{ echo "== session bus: $SES"
-	  if [ -n "$SES" ]; then
-	    busctl --address="$SES" list 2>&1 | grep -iE 'lge|launcher|app' | head -20
-	    busctl --address="$SES" tree com.lge.avn.applauncher 2>&1 | head -10
-	    for p in $(busctl --address="$SES" tree com.lge.avn.applauncher 2>/dev/null | grep '^ */' | head -4); do
-	      echo "-- $p"; busctl --address="$SES" introspect com.lge.avn.applauncher "$p" 2>&1 | head -30; done
-	  fi; } > "$O/session-bus.txt"
-	strings /app/bin/AppLauncher 2>/dev/null | grep -E '^/[a-z]' | head -60 > "$O/launcher-fs-paths.txt"
-	{ for f in /Data/mnt-c/Settings/*.itz /Data/mnt-c/shared/public/*.itz; do
-	    echo "-- $f"; strings "$f" 2>/dev/null | grep -iE 'speed|limit|isa|slw|warning|adas|lane' | head -20; done; } > "$O/itz-adas.txt"
-	{ echo "== UserProfileManager"; grep -iE 'speed|limit|isa|slw|warn|adas|lane' /app/share/UserProfileManager/data/systemSetup_Driver1.json 2>/dev/null | head -40; } > "$O/profile-adas.txt"
-	strings /app/bin/AppSetup 2>/dev/null | grep -iE 'speedlimit|speed_limit|slw|isa_|adas|WARNING' | head -60 > "$O/appsetup-strings.txt"
-	{ echo "== /rw_data/app_data"; ls -la /rw_data/app_data 2>&1 | head -30; } > "$O/rw-appdata.txt"
-	{ echo "== home qml"; ls /app/share/AppHomeScreen/qml 2>&1 | head -30;
-	  grep -rIl 'AppList\|appList\|tile' /app/share/AppHomeScreen/qml 2>/dev/null | head -10; } > "$O/home-qml.txt"
-	sync; log "probe-ui4: $(find "$O" -type f | wc -l) files"
-	mv "$usb_root/probe-ui4" "$usb_root/probe-ui4.done" 2>/dev/null
+if [ -f "$usb_root/diag-on" ] || [ -f "$usb_root/diag-off" ]; then
+	mkdir -p /rw_data/om/iap2 /run/iap2bt
+	if [ -f "$usb_root/diag-on" ]; then
+		: > /rw_data/om/iap2/diag
+		: > /run/iap2bt/cpaac.diag
+		open_smack /run/iap2bt/cpaac.diag
+		mv "$usb_root/diag-on" "$usb_root/diag-on.done" 2>/dev/null
+		log "diag-on: enabled (takes full effect on next boot; shim diag live now)"
+	else
+		rm -f /rw_data/om/iap2/diag /run/iap2bt/cpaac.diag
+		mv "$usb_root/diag-off" "$usb_root/diag-off.done" 2>/dev/null
+		log "diag-off: disabled"
+	fi
+	exit 0
 fi
 
-# --- finalize: make the audio fix the permanent state, and dump the evidence ------------------
-# Normalises the persistent config to the compiled defaults (exact-frame timeline on, delay
-# smoothing 500 ms), re-arms the boot autostart, and writes what the unit actually boots with.
+# ---- Finalize: normalize persistent config to compiled defaults ----------------------------
 if [ -f "$usb_root/finalize" ]; then
 	O="$usb_root/finalize-out"; rm -rf "$O"; mkdir -p "$O"
 	{
@@ -438,94 +278,11 @@ if [ -f "$usb_root/finalize" ]; then
 	: > /rw_data/om/iap2/autostart
 	echo 0 > /rw_data/om/iap2/boot.trial
 	systemctl enable om-iap2-boot.service >/dev/null 2>&1
-	log "finalize: config reset to the compiled defaults (exact frames, delay 500 ms), autostart re-armed, trial 0"
-	log "finalize: state written to $O/state.txt"
+	log "finalize: config reset to compiled defaults, autostart re-armed, trial 0 (see finalize-out/state.txt)"
 	mv "$usb_root/finalize" "$usb_root/finalize.done" 2>/dev/null
 fi
 
-# --- probe-ui2: how the launcher enumerates apps (read-only) -------------------------------
-if [ -f "$usb_root/probe-ui2" ]; then
-	O="$usb_root/probe-ui2-out"; rm -rf "$O"; mkdir -p "$O"
-	{ echo "== AppLauncher.sh"; cat /app/bin/AppLauncher.sh 2>&1; echo "== AppAutoKey.sh"; cat /app/bin/AppAutoKey.sh 2>&1; } > "$O/scripts.txt"
-	{ echo "== /app/share"; ls -la /app/share 2>&1; echo "== AppHomeScreen"; ls -la /app/share/AppHomeScreen 2>&1;
-	  echo "== qml"; ls -la /app/share/AppHomeScreen/qml 2>&1; } > "$O/share.txt"
-	find /app/share -maxdepth 3 \( -iname '*.xml' -o -iname '*.json' -o -iname '*.conf' -o -iname '*.list' \) 2>/dev/null | head -80 > "$O/cfg-files.txt"
-	cat /tmp/session_appmgr.env > "$O/session_appmgr.env.txt" 2>&1
-	{ systemctl cat Dbuslaunch pas-daemon 2>&1; } > "$O/services.txt"
-	busctl list 2>/dev/null | head -60 > "$O/busctl-list.txt"
-	strings /app/bin/AppHomeScreen 2>/dev/null | grep -iE 'appmgr|AppList|applist|tile|\.xml|\.json|launch|package|pas_' | head -80 > "$O/home-strings.txt"
-	strings /app/bin/AppLauncher 2>/dev/null | grep -iE 'appmgr|AppList|tile|\.xml|\.json|launch|package|pas_|session' | head -80 > "$O/launcher2-strings.txt"
-	sync; log "probe-ui2: $(find "$O" -type f | wc -l) files"
-	mv "$usb_root/probe-ui2" "$usb_root/probe-ui2.done" 2>/dev/null
-fi
-
-# --- probe-ui: read-only inventory for a launcher app --------------------------------
-# Nothing is written on the unit; the output lands in collected/probe-ui/. Answers: which apps the
-# launcher knows, how it lists them, whether it verifies signatures, what Qt is available, and where
-# the ADAS/speed-warning settings persist.
-if [ -f "$usb_root/probe-ui" ]; then
-	O="$usb_root/probe-ui-out"; rm -rf "$O"; mkdir -p "$O"
-	ls -la /app > "$O/app-ls.txt" 2>&1
-	ls -la /app/bin /app/lib 2>/dev/null >> "$O/app-ls.txt"
-	find /app -maxdepth 3 -iname '*launcher*' -o -maxdepth 3 -iname '*home*' 2>/dev/null | head -50 > "$O/launcher-files.txt"
-	systemctl cat ApplicationLauncher > "$O/launcher-unit.txt" 2>&1
-	for b in /app/bin/ApplicationLauncher /app/bin/AppHomeScreen; do
-		[ -f "$b" ] && { echo "== $b"; strings "$b" 2>/dev/null | grep -iE 'desktop|qml|\.json|sign|applist|app_list|launcher' | head -60; } >> "$O/launcher-strings.txt"
-	done
-	find / -maxdepth 4 \( -name '*.desktop' -o -name '*applist*' -o -name '*AppList*' \) 2>/dev/null | head -60 > "$O/desktop-files.txt"
-	ls /usr/lib/qt5/lib/libQt5{Qml,Quick,WebEngine,Widgets}.so* /usr/lib/libQt5{Qml,Quick,WebEngine,Widgets}.so* 2>/dev/null > "$O/qt.txt"
-	ls -la /Data/mnt-c 2>/dev/null | head -40 > "$O/mnt-c.txt"
-	find /Data/mnt-c -maxdepth 3 -iname '*.itz' 2>/dev/null | head -40 > "$O/itz.txt"
-	ls -la /run/iap2bt 2>/dev/null > "$O/run-dir.txt"
-	sync
-	log "probe-ui: inventory written ($(find "$O" -type f | wc -l) files)"
-	mv "$usb_root/probe-ui" "$usb_root/probe-ui.done" 2>/dev/null
-fi
-
-# --- play-position de-jitter, live (no reboot) ---------------------------------------------
-# The shim re-reads /run/iap2bt/cpaac.smooth on every read, so writing it here takes effect at the
-# next audio callback. smooth-off = max_ms=0 (de-jitter off, the old behaviour); smooth-max3/6/15 =
-# that window. The persistent copy is updated too, so a reboot keeps the choice.
-if [ -f "$usb_root/smooth-off" ] || [ -f "$usb_root/smooth-max3" ] || [ -f "$usb_root/smooth-max6" ] || [ -f "$usb_root/smooth-max15" ]; then
-	if   [ -f "$usb_root/smooth-off" ];   then SMV=0
-	elif [ -f "$usb_root/smooth-max3" ];  then SMV=3
-	elif [ -f "$usb_root/smooth-max6" ];  then SMV=6
-	else SMV=15; fi
-	mkdir -p /rw_data/om/iap2; printf 'max_ms=%s\n' "$SMV" > /rw_data/om/iap2/smooth.conf
-	mkdir -p /run/iap2bt; printf 'max_ms=%s\n' "$SMV" > /run/iap2bt/cpaac.smooth
-	# The shim runs in AppProjection's Smack domain: a file created by this payload is not readable
-	# from there unless the label is opened up (the bridge does the same when it stages the file).
-	chmod 666 /run/iap2bt/cpaac.smooth 2>/dev/null
-	chsmack -a '*' /run/iap2bt/cpaac.smooth 2>/dev/null
-	chsmack -a '*' /rw_data/om/iap2/smooth.conf 2>/dev/null
-	chown 0:0 /run/iap2bt/cpaac.smooth 2>/dev/null
-	log "smooth: max_ms=$SMV written live (run + persistent) - shim reads: '$(cat /run/iap2bt/cpaac.smooth 2>&1 | tr -d '\n')' $(ls -l /run/iap2bt/cpaac.smooth 2>&1 | sed 's/.* \([^ ]*\)$/\1/')"
-	for m in smooth-off smooth-max3 smooth-max6 smooth-max15; do mv "$usb_root/$m" "$usb_root/$m.done" 2>/dev/null; done
-	exit 0
-fi
-
-# --- margin (latency override) live switch -------------------------------------------------
-# The shim reads /run/iap2bt/cpaac.margin at every session start, and its one-shot +extra_ms is what
-# re-arms after a call/Siri recreates the 102 stream. margin-off writes extra_ms=0 live (no reboot);
-# margin-on writes extra_ms=40. Persistent copies are updated too.
-if [ -f "$usb_root/margin-off" ] || [ -f "$usb_root/margin-on" ]; then
-	if [ -f "$usb_root/margin-off" ]; then MV=0; else MV=40; fi
-	mkdir -p /rw_data/om/iap2 /run/iap2bt
-	printf 'extra_ms=%s\n' "$MV" > /rw_data/om/iap2/margin.conf
-	printf 'extra_ms=%s\n' "$MV" > /run/iap2bt/cpaac.margin
-	chmod 666 /run/iap2bt/cpaac.margin 2>/dev/null
-	chsmack -a '*' /run/iap2bt/cpaac.margin 2>/dev/null
-	chsmack -a '*' /rw_data/om/iap2/margin.conf 2>/dev/null
-	log "margin: extra_ms=$MV written live (run + persistent) - applies at the next session start; shim reads: '$(cat /run/iap2bt/cpaac.margin 2>&1 | tr -d '\n')'"
-	for m in margin-off margin-on; do mv "$usb_root/$m" "$usb_root/$m.done" 2>/dev/null; done
-	exit 0
-fi
-
-# --- ADAS indicator byte through the micom (opt-in, one shot per insert) -------------------
-# Implements the documented SetCANMicomRecv frame for CAN id 0x04AE, last data byte n:
-#   0 = release, 1 = off, 2 = warning, 3 = assist, 4 = information
-# The micom daemon checks the caller's program identity, so busctl is copied to /tmp under an
-# allowed name. Parked use only: this is a write on the vehicle bus.
+# ---- ADAS indicator byte via micom (opt-in, parked use only) -------------------------------
 LANE_N=""; LANE_MARK=""
 for m in lane-release:0 lane-off:1 lane-warn:2 lane-assist:3 lane-info:4; do
 	f=${m%:*}; n=${m#*:}
@@ -537,7 +294,7 @@ if [ -n "$LANE_N" ]; then
 	else
 		cp /usr/bin/busctl /tmp/AppHomeScreen 2>/dev/null && chmod 755 /tmp/AppHomeScreen
 		if /tmp/AppHomeScreen call com.lge.car.micom /Can com.lge.car.micom.can SetCANMicomRecv ay 11 4 174 8 0 2 8 32 0 0 0 "$LANE_N" > /tmp/lane.out 2>&1; then
-			log "lane: CAN 0x04AE last byte -> $LANE_N (assist indicator), micom accepted it"
+			log "lane: CAN 0x04AE last byte -> $LANE_N, micom accepted"
 		else
 			log "lane: CAN 0x04AE -> $LANE_N FAILED: $(tail -1 /tmp/lane.out 2>/dev/null)"
 		fi
@@ -547,6 +304,7 @@ if [ -n "$LANE_N" ]; then
 	exit 0
 fi
 
+# ---- Uninstall (full rollback to stock) ----------------------------------------------------
 if [ -f "$usb_root/uninstall" ]; then
 	mount -o remount,rw / 2>/dev/null || true
 	rm -f /etc/systemd/system/multi-user.target.wants/om-iap2-boot.service
@@ -559,15 +317,28 @@ if [ -f "$usb_root/uninstall" ]; then
 	exit 0
 fi
 
+# ---- Deploy (preflight-gated, integrity-checked) -------------------------------------------
 if [ -f "$usb_root/deploy" ] && [ -d "$usb_root/iap2" ]; then
-	if [ -f "$usb_root/scripts/preflight.sh" ]; then
-		sh "$usb_root/scripts/preflight.sh" > "$usb_root/INSTALL.log" 2>&1
-		if [ $? -ne 0 ]; then
-			log "deploy: preflight FAILED - unit untouched (see INSTALL.log)"
+	if [ ! -f "$usb_root/scripts/preflight.sh" ]; then
+		log "deploy: REFUSED - missing scripts/preflight.sh on the stick (fail-closed)"
+		exit 1
+	fi
+	sh "$usb_root/scripts/preflight.sh" > "$usb_root/INSTALL.log" 2>&1
+	if [ $? -ne 0 ]; then
+		log "deploy: preflight FAILED - unit untouched (see INSTALL.log)"
+		exit 1
+	fi
+	log "deploy: preflight OK (INSTALL.log)"
+
+	# Verify bundle integrity if SHA256SUMS was placed at the stick root.
+	if [ -f "$usb_root/SHA256SUMS" ] && command -v sha256sum >/dev/null 2>&1; then
+		if ! ( cd "$usb_root" && grep ' iap2/' SHA256SUMS | sha256sum -c - >> "$usb_root/INSTALL.log" 2>&1 ); then
+			log "deploy: SHA256SUMS verification FAILED - unit untouched (see INSTALL.log)"
 			exit 1
 		fi
-		log "deploy: preflight OK (INSTALL.log)"
+		log "deploy: SHA256SUMS verified"
 	fi
+
 	mkdir -p /rw_data/om/iap2
 	for f in iap2_bridge.sh iap2bt libcpaac.so; do
 		if [ -f "$usb_root/iap2/$f" ]; then
@@ -576,27 +347,20 @@ if [ -f "$usb_root/deploy" ] && [ -d "$usb_root/iap2" ]; then
 			log "deploy: missing $f"
 		fi
 	done
-	for f in display.conf margin.conf alsa.conf extra.conf nosniff chanim_off lane_default smooth.conf delay.conf; do
+	for f in display.conf margin.conf alsa.conf extra.conf sniff nosniff diag chanim_off lane_default smooth.conf delay.conf; do
 		[ -f "$usb_root/iap2/$f" ] || continue
 		if [ "$f" = display.conf ] && [ ! -s "$usb_root/iap2/$f" ]; then
-			log "deploy: iap2/display.conf is empty - keeping the unit's override (marker clear-display removes it)"
+			log "deploy: iap2/display.conf is empty - keeping the unit's override (clear-display removes it)"
 			continue
 		fi
-		cp "$usb_root/iap2/$f" "/rw_data/om/iap2/$f"; log "installed $f"
+		cp "$usb_root/iap2/$f" "/rw_data/om/iap2/$f"
+		open_smack "/rw_data/om/iap2/$f"
+		log "installed $f"
 	done
-	# capture switch applied in the same insert, so a deploy does not need a second round trip
-	if [ -f "$usb_root/sniff-on" ]; then rm -f /rw_data/om/iap2/nosniff; mv "$usb_root/sniff-on" "$usb_root/sniff-on.done"; log "sniff-on with the deploy: nosniff removed"; fi
-	if [ -f "$usb_root/sniff-off" ]; then : > /rw_data/om/iap2/nosniff; mv "$usb_root/sniff-off" "$usb_root/sniff-off.done"; log "sniff-off with the deploy: nosniff created"; fi
-	if [ -f "$usb_root/wiredboot" ]; then
-		: > /rw_data/om/iap2/wiredboot
-		mv "$usb_root/wiredboot" "$usb_root/wiredboot.done" 2>/dev/null
-		log "wiredboot flag set (deploy)"
-	fi
-	if [ -f "$usb_root/wireless" ]; then
-		rm -f /rw_data/om/iap2/wiredboot
-		mv "$usb_root/wireless" "$usb_root/wireless.done" 2>/dev/null
-		log "wiredboot flag removed (deploy)"
-	fi
+	if [ -f "$usb_root/sniff-on" ]; then : > /rw_data/om/iap2/sniff; rm -f /rw_data/om/iap2/nosniff; mv "$usb_root/sniff-on" "$usb_root/sniff-on.done"; log "sniff-on with deploy"; fi
+	if [ -f "$usb_root/sniff-off" ]; then rm -f /rw_data/om/iap2/sniff; : > /rw_data/om/iap2/nosniff; mv "$usb_root/sniff-off" "$usb_root/sniff-off.done"; log "sniff-off with deploy"; fi
+	if [ -f "$usb_root/wiredboot" ]; then : > /rw_data/om/iap2/wiredboot; mv "$usb_root/wiredboot" "$usb_root/wiredboot.done" 2>/dev/null; log "wiredboot flag set (deploy)"; fi
+	if [ -f "$usb_root/wireless" ]; then rm -f /rw_data/om/iap2/wiredboot; mv "$usb_root/wireless" "$usb_root/wireless.done" 2>/dev/null; log "wiredboot flag removed (deploy)"; fi
 	if [ -f "$usb_root/iap2/om-iap2-boot.service" ]; then
 		mount -o remount,rw / 2>/dev/null || true
 		mkdir -p /etc/systemd/system/multi-user.target.wants
@@ -608,86 +372,78 @@ if [ -f "$usb_root/deploy" ] && [ -d "$usb_root/iap2" ]; then
 		log "boot unit installed + autostart on (trial 0)"
 	fi
 	mv "$usb_root/deploy" "$usb_root/deploy.done" 2>/dev/null
-	: > "$usb_root/collect"   # armed so the next insert collects the session after this reboot
-	log "deploy done - rebooting (a collect marker is armed for the next insert)"
+	: > "$usb_root/collect"
+	log "deploy done - rebooting (collect armed for next insert)"
 	reboot_hu
 	exit 0
 fi
 
+# ---- Rebooting mode toggles ----------------------------------------------------------------
 if [ -f "$usb_root/sniff-on" ]; then
-	rm -f /rw_data/om/iap2/nosniff
+	mkdir -p /rw_data/om/iap2; : > /rw_data/om/iap2/sniff; rm -f /rw_data/om/iap2/nosniff
 	mv "$usb_root/sniff-on" "$usb_root/sniff-on.done" 2>/dev/null
-	log "sniff-on: nosniff removed - rebooting (15-min UDP capture at boot)"
-	reboot_hu
-	exit 0
+	log "sniff-on: 15-min UDP capture enabled for next boot - rebooting"
+	reboot_hu; exit 0
+fi
+
+if [ -f "$usb_root/sniff-off" ]; then
+	mkdir -p /rw_data/om/iap2; rm -f /rw_data/om/iap2/sniff; : > /rw_data/om/iap2/nosniff
+	mv "$usb_root/sniff-off" "$usb_root/sniff-off.done" 2>/dev/null
+	log "sniff-off: UDP capture disabled - rebooting"
+	reboot_hu; exit 0
 fi
 
 if [ -f "$usb_root/chanim-off" ]; then
-	: > /rw_data/om/iap2/chanim_off
+	mkdir -p /rw_data/om/iap2; : > /rw_data/om/iap2/chanim_off
 	mv "$usb_root/chanim-off" "$usb_root/chanim-off.done" 2>/dev/null
-	log "chanim-off: CIM disabled (chanim_mode 0 at AP up) - rebooting"
-	reboot_hu
-	exit 0
+	log "chanim-off: CIM disabled - rebooting"
+	reboot_hu; exit 0
 fi
 
 if [ -f "$usb_root/chanim-on" ]; then
 	rm -f /rw_data/om/iap2/chanim_off
 	mv "$usb_root/chanim-on" "$usb_root/chanim-on.done" 2>/dev/null
-	log "chanim-on: CIM back to the firmware default - rebooting"
-	reboot_hu
-	exit 0
-fi
-
-if [ -f "$usb_root/sniff-off" ]; then
-	: > /rw_data/om/iap2/nosniff
-	mv "$usb_root/sniff-off" "$usb_root/sniff-off.done" 2>/dev/null
-	log "sniff-off: nosniff created - rebooting (no UDP capture)"
-	reboot_hu
-	exit 0
+	log "chanim-on: CIM restored to firmware default - rebooting"
+	reboot_hu; exit 0
 fi
 
 if [ -f "$usb_root/reboot" ] || [ -f "$usb_root/reboot-hu" ]; then
-	# Plain head-unit restart from the stick: no pinhole, and the boot service re-runs the bridge
-	# (iap2bt re-offers the AP credentials) exactly like a normal ignition cycle.
 	mv "$usb_root/reboot" "$usb_root/reboot.done" 2>/dev/null
 	mv "$usb_root/reboot-hu" "$usb_root/reboot-hu.done" 2>/dev/null
-	log "reboot marker: restarting the head unit (remove the stick while it reboots)"
-	reboot_hu
-	exit 0
+	log "reboot marker: restarting head unit"
+	reboot_hu; exit 0
 fi
 
 if [ -f "$usb_root/clear-smooth" ]; then
 	rm -f /rw_data/om/iap2/smooth.conf /run/iap2bt/cpaac.smooth
 	mv "$usb_root/clear-smooth" "$usb_root/clear-smooth.done" 2>/dev/null
-	log "smooth: play-position de-jitter removed - rebooting"
-	reboot_hu
-	exit 0
+	log "clear-smooth: removed - rebooting"
+	reboot_hu; exit 0
 fi
 
 if [ -f "$usb_root/clear-display" ]; then
 	rm -f /rw_data/om/iap2/display.conf /run/iap2bt/cpaac.display
 	mv "$usb_root/clear-display" "$usb_root/clear-display.done" 2>/dev/null
-	log "display override cleared - rebooting"
-	reboot_hu
-	exit 0
+	log "clear-display: removed - rebooting"
+	reboot_hu; exit 0
 fi
 
 if [ -f "$usb_root/set-display" ] && [ -f "$usb_root/iap2_display.conf" ]; then
-	mkdir -p /rw_data/om/iap2
+	mkdir -p /rw_data/om/iap2 /run/iap2bt
 	cp "$usb_root/iap2_display.conf" /rw_data/om/iap2/display.conf
 	cp "$usb_root/iap2_display.conf" /run/iap2bt/cpaac.display
+	open_smack /rw_data/om/iap2/display.conf
+	open_smack /run/iap2bt/cpaac.display
 	mv "$usb_root/set-display" "$usb_root/set-display.done" 2>/dev/null
-	log "display override set from stick - rebooting"
-	reboot_hu
-	exit 0
+	log "set-display: applied from stick - rebooting"
+	reboot_hu; exit 0
 fi
 
 if [ -f "$usb_root/disable-ap" ]; then
 	rm -f /rw_data/om/iap2/autostart
 	mv "$usb_root/disable-ap" "$usb_root/disable-ap.done" 2>/dev/null
-	log "autostart removed -> rebooting to stock (home Wi-Fi + SSH)"
-	reboot_hu
-	exit 0
+	log "disable-ap: autostart removed -> rebooting to stock (home Wi-Fi + SSH)"
+	reboot_hu; exit 0
 fi
 
 if [ -f "$usb_root/enable-ap" ]; then
@@ -695,31 +451,28 @@ if [ -f "$usb_root/enable-ap" ]; then
 	: > /rw_data/om/iap2/autostart
 	echo 0 > /rw_data/om/iap2/boot.trial
 	mv "$usb_root/enable-ap" "$usb_root/enable-ap.done" 2>/dev/null
-	log "autostart set, trial reset -> rebooting to AP (CarPlay)"
-	reboot_hu
-	exit 0
+	log "enable-ap: autostart set, trial reset -> rebooting to CarPlay AP"
+	reboot_hu; exit 0
 fi
 
 if [ -f "$usb_root/wiredboot" ]; then
-	mkdir -p /rw_data/om/iap2
-	: > /rw_data/om/iap2/wiredboot
+	mkdir -p /rw_data/om/iap2; : > /rw_data/om/iap2/wiredboot
 	mv "$usb_root/wiredboot" "$usb_root/wiredboot.done" 2>/dev/null
-	log "wiredboot flag set - rebooting to wired/log-only (no AP)"
-	reboot_hu
-	exit 0
+	log "wiredboot: log-only shim, no AP - rebooting"
+	reboot_hu; exit 0
 fi
 
 if [ -f "$usb_root/wireless" ]; then
 	rm -f /rw_data/om/iap2/wiredboot
 	mv "$usb_root/wireless" "$usb_root/wireless.done" 2>/dev/null
-	log "wiredboot flag removed - rebooting to AP"
-	reboot_hu
-	exit 0
+	log "wireless: wiredboot cleared - rebooting to AP"
+	reboot_hu; exit 0
 fi
 
+# ---- Fallback: stock-mode SSH handover -----------------------------------------------------
 if [ ! -f /rw_data/om/iap2/autostart ] && [ -f "$usb_root/payload.wifi.sh" ]; then
-	log "no marker, autostart off - resetting the wifi boot guard, handing over to payload.wifi.sh"
+	log "no marker, autostart off - handing over to payload.wifi.sh"
 	rm -rf /tmp/sinon-wifi-client 2>/dev/null
 	exec /bin/sh "$usb_root/payload.wifi.sh" "$usb_root"
 fi
-log "no marker (disable-ap / enable-ap) - nothing to do"
+log "no marker - nothing to do"

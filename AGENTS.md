@@ -69,3 +69,26 @@ done unless the logs on the stick say so.
 Read `INSTALL.log`, `CONTROL.log`, `collected/` and the bridge logs before changing anything.
 A preflight refusal means the unit's stock files differ: build/port per unit (`collect` +
 `docs/REPRODUCE.md`); never bypass the gate. The reports go in `diagnostics/` (no personal data).
+
+## Codebase conventions & state (2026-12-08)
+
+- **Shim (`vendor/cpaac.c`):**
+  - Compiled with `-DCPAAC_ALSA_WRITE_HOOKS=0 -DCPAAC_IAP2_LOG_MAX=2000` (no `awk`/`sed` source
+    stripping). Never use `fstat()` directly — glibc 2.25 lacks a direct `fstat` symbol (use
+    `lseek(fd, 0, SEEK_END)`).
+  - Hot-path flags (`cpaac.off`, `frames`, `max_ms`, `ema_ms`) are cached with a 1 s refresh
+    (`hot_cfg_get`), `snd_pcm_delay` EMA is per-handle (`DlySlot[8]`), `ds_thread` uses `poll()` to
+    exit cleanly on reconnect, `g_session` is guarded by a recursive mutex, `cpaac.log` is capped at
+    4 MB, and heavy diagnostics (WAV capture + biquad PCM check) are opt-in via `/run/iap2bt/cpaac.diag`.
+- **Bridge & USB payload (`templates/iap2_bridge.sh.in`, `usb-control/payload.sh`):**
+  - `/tmp/vbtd` real-file install lives directly in `templates/iap2_bridge.sh.in`;
+    `build/iap2-bridge/gen_iap2_bridge.py` performs only asserted token substitutions.
+  - Heavy diagnostics (`diag-on`: `dltkeeper`, `chanmon` in tmpfs, `cpaac.diag`) and UDP sniffing
+    (`sniff-on`) are **off by default** to minimize eMMC flash wear on `/rw_data`.
+  - `deploy` fails closed if `scripts/preflight.sh` is missing and verifies `usb/SHA256SUMS` before
+    overwriting binaries. Optional UI/rootfs reverse-engineering probes live in `usb-control/probes.sh`.
+- **Host build (`build/iap2-bridge/`):** `build_cpaac_zig.sh` and `mkpatch_mac.py` resolve Homebrew
+  LLVM automatically (preferring it over Apple `/usr/bin/clang`) and do not depend on `/usr/bin/make`.
+- **Verification state:** The 2026-12-08 refactor is locally build-verified (Zig glibc 2.25 shim,
+  bundle, release `SHA256SUMS`, `preflight.sh`, `sh -n`/`bash -n`) and **pending car verification**
+  on the next stick deploy.

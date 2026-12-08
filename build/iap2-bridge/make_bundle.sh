@@ -5,7 +5,7 @@
 #   CPINC=.../cpaac.inc ./make_bundle.sh   # after building libcpaac against the unit's framework
 #
 # Inputs: vbtd51-stock (the unit's own vbtd-51), cave.s, mkpatch_mac.py, the share's template.
-set -eu
+set -euo pipefail
 D=$(cd "$(dirname "$0")" && pwd)
 SHARE=${SHARE:-$D/../../third_party/ioniq5-mods/iap2-bridge}
 # the repo carries the modified orchestration template; the share is only needed for iap2bt
@@ -70,8 +70,8 @@ AP: ssid=$SSID  psk=$PSK  (from AP.txt; the script also accepts iap2_ap.txt on a
     ./push_bundle.sh          # pushes the files and starts 'on' DETACHED
 
 The AP takes wlan0 over, so the SSH link you start from drops (the script ACCEPTs INPUT on
-wlan0, so the unit stays reachable on its own AP). Then: join `$SSID` on the Mac and
-`ssh -p 2222 USER@10.42.0.1`.
+wlan0, so the unit stays reachable on its own AP). Then: join \`$SSID\` on the Mac and
+\`ssh -p 2222 USER@10.42.0.1\`.
 
     sh /rw_data/om/iap2/iap2_bridge.sh status
     sh /rw_data/om/iap2/iap2_bridge.sh off     # back to stock; a reboot does the same

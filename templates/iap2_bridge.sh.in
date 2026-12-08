@@ -24,6 +24,12 @@ mkdir -p "$B" 2>/dev/null
 if { : > "$B/.wt.$$"; } 2>/dev/null && rm -f "$B/.wt.$$" 2>/dev/null; then :; else B=$OM/iap2/b; mkdir -p "$B" 2>/dev/null; fi
 BLOG=$OM/iap2bt.log; CONF=$B/iap2bt.conf; VBTCAP=$OM/vbt-capture.log; DLTCAP=$OM/iap2-dlt.log; DLTLIVE=$OM/iap2-dlt-live.log
 VBTD=/app/bin/vbtd-51
+if [ -L /tmp/vbtd ]; then
+  _t=$(readlink -f /tmp/vbtd 2>/dev/null || readlink /tmp/vbtd)
+  [ -n "$_t" ] && VBTD=$_t
+elif [ -f /tmp/vbtd ]; then
+  VBTD=/tmp/vbtd
+fi
 FW=/app/lib/libCarPlayAppFramework.so; CPAACLOG=$R/cpaac.log   # A=$(dirname $CPAAC_REAL), set below
 SSID=Ioniq5-CarPlay; PSK=change-me-carplay
 PATH=/usr/sbin:/sbin:/usr/bin:/bin:$PATH; export PATH
@@ -82,7 +88,13 @@ smack_state(){
   p=$(vbtd_pid); [ -n "$p" ] && R_ "  vbtd pid $p label '$(cat /proc/$p/attr/current 2>/dev/null)' AT_SECURE=$(at_secure "$p")"
 }
 
-unbind_vbtd(){ n=0; while umount -l "$VBTD" 2>/dev/null; do n=$((n+1)); [ "$n" -ge 12 ] && break; done; [ "$n" -gt 0 ] && L "unbound $n patched vbtd mount(s)"; }
+unbind_vbtd(){
+  n=0; while umount -l /app/bin/vbtd-51 2>/dev/null; do n=$((n+1)); [ "$n" -ge 12 ] && break; done
+  [ "$n" -gt 0 ] && L "unbound $n legacy vbtd mount(s)"
+  if [ -L /tmp/vbtd ]; then :; else
+    rm -f /tmp/vbtd && ln -s /app/bin/vbtd-51 /tmp/vbtd 2>/dev/null && L "restored /tmp/vbtd -> /app/bin/vbtd-51" || L "restore of /tmp/vbtd symlink FAILED"
+  fi
+}
 
 restart_vbtd(){
   old=$(vbtd_pid)
@@ -91,33 +103,32 @@ restart_vbtd(){
   p=$(vbtd_pid); L "vbtd restarted: pid ${old:-none} -> ${p:-NONE}, running image sha $(sha /proc/$p/exe | cut -c1-16)"
 }
 
+# Install patched vbtd as a real file at /tmp/vbtd: a bind mount over /app/bin/vbtd-51 is
+# invisible to the systemd service due to its private mount namespace.
 patch_vbtd(){
-  tgt=$(readlink /tmp/vbtd 2>/dev/null)
-  if [ "$tgt" != "$VBTD" ]; then L "vbtd runs $tgt, this build only knows $VBTD - ABORT"; return 1; fi
-  unbind_vbtd
-  s=$(sha "$VBTD"); [ "$s" = "$VBTD_STOCK_SHA" ] || { L "stock vbtd sha mismatch ($s) - ABORT"; return 1; }
-  # a patched copy from an earlier run is reused when its sha is right (saves copying 14 MB at boot)
+  stock=/app/bin/vbtd-51
+  if [ -L /tmp/vbtd ]; then t=$(readlink -f /tmp/vbtd 2>/dev/null); [ -n "$t" ] && stock=$t; fi
+  s=$(sha "$stock"); [ "$s" = "$VBTD_STOCK_SHA" ] || { L "stock vbtd not stock ($stock sha $s) - ABORT"; return 1; }
   how=reused
   if [ "$(sha "$B/vbtd-51.patched")" != "$VBTD_PATCHED_SHA" ]; then
     how=built
-    cp "$VBTD" "$B/vbtd-51.patched" || { L "copy vbtd failed"; return 1; }
+    cp "$stock" "$B/vbtd-51.patched" || { L "copy vbtd failed"; return 1; }
     i=0
     while [ "$i" -lt "$VBTD_NPATCH" ]; do
       eval "off=\$VBTD_P${i}_OFF; len=\$VBTD_P${i}_LEN; hex=\$VBTD_P${i}_HEX"
-      printf "$hex" | dd of="$B/vbtd-51.patched" bs=1 seek="$off" count="$len" conv=notrunc 2>/dev/null
+      printf '%b' "$hex" | dd of="$B/vbtd-51.patched" bs=1 seek="$off" count="$len" conv=notrunc 2>/dev/null
       i=$((i+1))
     done
     s=$(sha "$B/vbtd-51.patched"); [ "$s" = "$VBTD_PATCHED_SHA" ] || { L "patched vbtd sha mismatch ($s) - ABORT"; return 1; }
   fi
-  chmod 755 "$B/vbtd-51.patched"
-  l=$(exec_label "$VBTD"); [ -n "$l" ] && chsmack -e "$l" "$B/vbtd-51.patched" 2>/dev/null
-  a=$(access_label "$VBTD"); [ -n "$a" ] && chsmack -a "$a" "$B/vbtd-51.patched" 2>/dev/null
-  L "patched vbtd $how ($B, sha ok), labels exec='$l' access='$a'"
-  if ! mount --bind "$B/vbtd-51.patched" "$VBTD" 2>>"$LOG"; then
-    sleep 0.5; mount --bind "$B/vbtd-51.patched" "$VBTD" 2>>"$LOG" || { L "bind FAILED (twice)"; return 1; }
-    L "bind worked on the second try"
+  L "patched vbtd $how ($B, sha ok)"
+  if [ -L /tmp/vbtd ] || [ ! -f /tmp/vbtd ] || [ "$(sha /tmp/vbtd)" != "$VBTD_PATCHED_SHA" ]; then
+    cp "$B/vbtd-51.patched" /tmp/vbtd.new && chmod 755 /tmp/vbtd.new || { L "copy to /tmp/vbtd failed"; return 1; }
+    chsmack -e App::bluetooth /tmp/vbtd.new 2>/dev/null; chsmack -a '_' /tmp/vbtd.new 2>/dev/null
+    mv -f /tmp/vbtd.new /tmp/vbtd || { L "mv /tmp/vbtd failed"; return 1; }
+    L "installed patched vbtd at /tmp/vbtd (real file)"
   fi
-  L "bound patched vbtd over $VBTD"
+  return 0
 }
 
 make_fifo(){
@@ -238,7 +249,7 @@ ap_start(){
 # boot (0 release, 1 off, 2 warning, 3 assist, 4 information). The micom daemon checks the caller's
 # program identity, so busctl runs under an allowed name. Absent file = nothing sent.
 lane_send(){
-  v=$(sed -n 's/^[[:space:]]*\([0-4]\)[[:space:]]*$/\(\1\)/p' "$OM/iap2/lane_default" 2>/dev/null | head -1)
+  v=$(sed -n 's/^[[:space:]]*\([0-4]\)[[:space:]]*$/\1/p' "$OM/iap2/lane_default" 2>/dev/null | head -1)
   [ -n "$v" ] || return 0
   if ! cp /usr/bin/busctl /tmp/AppHomeScreen 2>/dev/null || ! chmod 755 /tmp/AppHomeScreen; then
     L "lane: cannot stage busctl - nothing sent"; return 1
@@ -263,7 +274,10 @@ power_save_off(){
 # ch_switch): every phone stall follows such a move. `chanim_mode 0` turns the mechanism off; the
 # AP frequency in the config is already fixed (no ACS). A/B switch: iap2_chanim_off (sticks) or
 # $OM/iap2/chanim_off (persistent); without it the firmware keeps deciding.
-CHANMON=$OM/iap2-chanmon.log
+# Heavy diagnostics (DLT live collector, channel monitor on flash, cpaac WAV/spectral check) are
+# opt-in via $OM/iap2/diag or stick iap2_diag to avoid constant eMMC writes during normal drives.
+diag_wanted(){ [ -f "$OM/iap2/diag" ] && return 0; for m in $(usb_mounts); do [ -f "$m/iap2_diag" ] && return 0; done; return 1; }
+CHANMON=$R/iap2-chanmon.log
 chanim_wanted(){ [ -f "$OM/iap2/chanim_off" ] && return 0; for m in $(usb_mounts); do [ -f "$m/iap2_chanim_off" ] && return 0; done; return 1; }
 wl_(){ "$B/iap2bt" wlcmd wlan0 "$@" 2>&1; }
 wlrep(){ sed -n "s/.*reply='\([^']*\)'.*/\1/p"; }
@@ -274,14 +288,14 @@ chanim_apply(){
     L "CIM after: chanim_mode $(wl_ chanim_mode | wlrep) chanspec $(wl_ chanspec | wlrep)"
   fi
 }
-# One line every 5 s and nothing else: the channel timeline the playout jumps are correlated with
-# (the switch itself is in dmesg ch_switch). Capped, the session logs do not need history.
+# One line every 5 s in tmpfs ($R/iap2-chanmon.log) when diagnostics are active.
 chan_mon(){
   : > "$CHANMON"
   while :; do
     a=$(wl_ chanspec | wlrep); c=$(wl_ chanim_mode | wlrep)
-    s=$(iw dev wlan0 station dump 2>/dev/null | sed -n 's/^[[:space:]]*signal:[[:space:]]*\(.*\)/\1/p' | head -1)
-    r=$(iw dev wlan0 station dump 2>/dev/null | sed -n 's/^[[:space:]]*tx bitrate:[[:space:]]*\(.*\)/\1/p' | head -1)
+    dump=$(iw dev wlan0 station dump 2>/dev/null)
+    s=$(printf '%s\n' "$dump" | sed -n 's/^[[:space:]]*signal:[[:space:]]*\(.*\)/\1/p' | head -1)
+    r=$(printf '%s\n' "$dump" | sed -n 's/^[[:space:]]*tx bitrate:[[:space:]]*\(.*\)/\1/p' | head -1)
     echo "up $(cut -d' ' -f1 /proc/uptime) $(date '+%H:%M:%S' 2>/dev/null) chanspec=$a chanim_mode=$c apch=$(ap_chan) signal=${s:-?} rate=${r:-?}" >> "$CHANMON" 2>/dev/null
     [ "$(wc -c < "$CHANMON" 2>/dev/null || echo 0)" -gt 262144 ] && sed -i '1,1000d' "$CHANMON" 2>/dev/null
     sleep 5
@@ -409,7 +423,7 @@ ap_up(){
   fi
   ON5=""
   : > "$WPA5"
-  for f in $(echo $F5 | awk '{print $1}'); do
+  for f in $F5; do
     for v in owner alt; do
       conf_5 "$f" "$v" > "$R/ap_conf"
       L "probing a 5 GHz AP on $f MHz ($v) in the foreground with debug output"
@@ -450,8 +464,10 @@ ap_finish(){
   chanim_apply
   cp "$0" "$B/iap2_bridge.sh" 2>/dev/null   # the helpers below exec it: never a stale or absent copy
   for p in $(cat "$R/chanmon.pid" 2>/dev/null); do kill "$p" 2>/dev/null; done
-  setsid sh "$B/iap2_bridge.sh" chanmon < /dev/null > /dev/null 2>&1 &
-  echo $! > "$R/chanmon.pid"; L "channel monitor started (pid $!, $(basename "$CHANMON"))"
+  if diag_wanted; then
+    setsid sh "$B/iap2_bridge.sh" chanmon < /dev/null > /dev/null 2>&1 &
+    echo $! > "$R/chanmon.pid"; L "channel monitor started (pid $!, $CHANMON)"
+  fi
   for p in $(cat "$R/apkeeper.pid" 2>/dev/null); do kill "$p" 2>/dev/null; done
   setsid sh "$B/iap2_bridge.sh" apkeeper < /dev/null > /dev/null 2>&1 &
   echo $! > "$R/apkeeper.pid"; L "AP keeper started (pid $!, log $(basename "$APLOG"))"
@@ -516,7 +532,6 @@ port_owner(){
 
 stop_bridge(){
   for p in $(cat "$R/pid" 2>/dev/null) $(pidof iap2bt 2>/dev/null); do kill "$p" 2>/dev/null; done
-  for p in $(cat "$R/chanmon.pid" 2>/dev/null); do kill "$p" 2>/dev/null; done
 }
 
 # ---- wireless media audio: libcpaac.so in AppProjection ----
@@ -595,7 +610,8 @@ audio_bind(){
     mv -f "$CPAAC_REAL.new" "$CPAAC_REAL"; mv -f "$A/libcpaac.so.new" "$A/libcpaac.so"
   fi
   chmod 755 "$A" "$CPAAC_REAL" "$A/libcpaac.so"; chsmack -a '_' "$A" "$CPAAC_REAL" "$A/libcpaac.so" 2>/dev/null
-  rm -f "$R/cpaac.off"; : > "$CPAACLOG"; chmod 666 "$CPAACLOG"; chsmack -a '*' "$CPAACLOG" 2>/dev/null
+  rm -f "$R/cpaac.off" "$R/cpaac.diag"; : > "$CPAACLOG"; chmod 666 "$CPAACLOG"; chsmack -a '*' "$CPAACLOG" 2>/dev/null
+  if diag_wanted; then : > "$R/cpaac.diag"; chmod 644 "$R/cpaac.diag"; chsmack -a '*' "$R/cpaac.diag" 2>/dev/null; L "shim diagnostics: ON (cpaac.diag)"; fi
   write_ids
   # runtime fix candidates: display descriptor override (DPI) and playout margin (pops), taken
   # from the persistent path first, then from the stick (files land in /run, tmpfs)
@@ -991,17 +1007,27 @@ connect_early=30"
     stop_bridge; sleep 1; write_conf; printf '%s\n' "$BOOT_CONNECT" >> "$CONF"; append_extra_boot; start_iap2bt
   fi
   dhcp_up
-  if boot_check; then L "came up: start at boot OK"; lane_send; ap_on_air && { sed '/^connect_early=/d; /^connect_after_bt=/d' "$CONF" > "$CONF.save" && mv "$CONF.save" "$CONF"; boot_cache_save; }
-  else L "did NOT fully come up (boot $(cat "$TRIAL" 2>/dev/null) without; after 2 the next boot starts stock)"; fi
+  if boot_check; then
+    echo 0 > "$TRIAL"
+    L "came up: start at boot OK (trial reset)"
+    lane_send
+    ap_on_air && { sed '/^connect_early=/d; /^connect_after_bt=/d' "$CONF" > "$CONF.save" && mv "$CONF.save" "$CONF"; boot_cache_save; }
+  else
+    L "did NOT fully come up (boot $(cat "$TRIAL" 2>/dev/null) without; after 2 the next boot starts stock)"
+  fi
   [ -f "$OM/iap2/once" ] && { rm -f "$OM/iap2/once"; L "one-shot boot: bridge applied early once (autostart untouched)"; }
   cp "$0" "$B/iap2_bridge.sh" 2>/dev/null
-  setsid sh "$B/iap2_bridge.sh" dltkeeper < /dev/null > /dev/null 2>&1 &
-  echo $! > "$R/dltkeeper.pid"; L "DLT live collector started (pid $!)"
+  if diag_wanted; then
+    setsid sh "$B/iap2_bridge.sh" dltkeeper < /dev/null > /dev/null 2>&1 &
+    echo $! > "$R/dltkeeper.pid"; L "DLT live collector started (pid $!)"
+  fi
   rm -f "$OM/iap2-udp.pcap"
-  SNIFF=1
+  SNIFF=0
+  [ -f "$OM/iap2/sniff" ] && SNIFF=1
+  for m in $(usb_mounts); do [ -f "$m/iap2_sniff" ] && SNIFF=1; done
   [ -f "$OM/iap2/nosniff" ] && SNIFF=0
   for m in $(usb_mounts); do [ -f "$m/iap2_nosniff" ] && SNIFF=0; done
-  if [ "$SNIFF" = 0 ]; then L "UDP capture: off (nosniff)"
+  if [ "$SNIFF" = 0 ]; then L "UDP capture: off (default; enable with sniff-on)"
   else
     setsid "$B/iap2bt" sniff wlan0 "$OM/iap2-udp.pcap" 900 > "$R/sniff.out" 2>&1 < /dev/null &
     echo $! > "$R/sniff.pid"; L "UDP capture on wlan0 started (pid $!, 15 min)"
@@ -1054,13 +1080,17 @@ on)
   R_ "===== receiver identity ====="; "$B/iap2bt" info-test "$CONF" >> "$LOG" 2>&1
   start_iap2bt
   cp "$0" "$B/iap2_bridge.sh" 2>/dev/null
-  setsid sh "$B/iap2_bridge.sh" dltkeeper < /dev/null > /dev/null 2>&1 &
-  echo $! > "$R/dltkeeper.pid"; L "DLT live collector started (pid $!, log $(basename "$DLTLIVE"))"
-  # UDP capture on wlan0 (no tcpdump here): timing / keep-alive traffic between car and phone, for
-  # "Time negotiate receive error" (run 25). 15 min, 30 MB cap, headers + 100 B. Stick iap2_nosniff = off.
+  if diag_wanted; then
+    setsid sh "$B/iap2_bridge.sh" dltkeeper < /dev/null > /dev/null 2>&1 &
+    echo $! > "$R/dltkeeper.pid"; L "DLT live collector started (pid $!, log $(basename "$DLTLIVE"))"
+  fi
   rm -f "$OM/iap2-udp.pcap"
-  SNIFF=1; [ -f "$OM/iap2/nosniff" ] && SNIFF=0; for m in $(usb_mounts); do [ -f "$m/iap2_nosniff" ] && SNIFF=0; done
-  if [ "$SNIFF" = 0 ]; then L "UDP capture: off (iap2_nosniff)"
+  SNIFF=0
+  [ -f "$OM/iap2/sniff" ] && SNIFF=1
+  for m in $(usb_mounts); do [ -f "$m/iap2_sniff" ] && SNIFF=1; done
+  [ -f "$OM/iap2/nosniff" ] && SNIFF=0
+  for m in $(usb_mounts); do [ -f "$m/iap2_nosniff" ] && SNIFF=0; done
+  if [ "$SNIFF" = 0 ]; then L "UDP capture: off (default; enable with sniff-on)"
   else
     setsid "$B/iap2bt" sniff wlan0 "$OM/iap2-udp.pcap" 900 > "$R/sniff.out" 2>&1 < /dev/null &
     echo $! > "$R/sniff.pid"; L "UDP capture on wlan0 started (pid $!, iap2-udp.pcap, 15 min)"

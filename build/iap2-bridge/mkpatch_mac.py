@@ -9,16 +9,40 @@ Patches (vbtd-51 .text has VA == file offset, checked below):
   0x7864e0  BrcmSpp_uipc_cback: `push r15; push r14; push r13` -> `jmp cave; nop`
   0x7824ee  BrcmSppRxOpenEvt: `call UIPC_Open_Client` -> `call open_kick`
 """
+import glob
 import hashlib
-import re
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
-CLANG="/opt/homebrew/opt/llvm@22/bin/clang"
-OBJCOPY="/opt/homebrew/opt/llvm@22/bin/llvm-objcopy"
-NM="/opt/homebrew/opt/llvm@22/bin/llvm-nm"
-ZIG="zig"
+
+
+def find_tool(env_var, name):
+    override = os.environ.get(env_var)
+    if override:
+        return override
+    # Prefer Homebrew LLVM over macOS /usr/bin/clang (Apple clang cannot target x86_64-linux-gnu ELF).
+    for pattern in (
+        f"/opt/homebrew/opt/llvm/bin/{name}",
+        f"/opt/homebrew/opt/llvm@*/bin/{name}",
+        f"/usr/local/opt/llvm/bin/{name}",
+        f"/usr/local/opt/llvm@*/bin/{name}",
+    ):
+        matches = sorted(glob.glob(pattern), reverse=True)
+        if matches:
+            return matches[0]
+    found = shutil.which(name)
+    if found:
+        return found
+    sys.exit(f"missing tool '{name}' (install llvm or set {env_var})")
+
+
+CLANG = find_tool("CLANG", "clang")
+OBJCOPY = find_tool("OBJCOPY", "llvm-objcopy")
+NM = find_tool("NM", "llvm-nm")
+ZIG = os.environ.get("ZIG", "zig")
 
 
 STOCK_SHA = "55e21d077082e97f56fb113a1d3b216c0f2e63aa02fc4cd754a6593bc6cec9e0"
@@ -51,9 +75,10 @@ def build_cave(src):
             rels.append((lab, int(sets[m.group(3)], 0)))
         else:
             out.append(line)
-    src2 = os.path.join(tempfile.mkdtemp(), "cave_mac.s")
-    open(src2, "w").write("\n".join(out) + "\n")
     with tempfile.TemporaryDirectory() as d:
+        src2 = os.path.join(d, "cave_mac.s")
+        with open(src2, "w", encoding="utf-8") as f:
+            f.write("\n".join(out) + "\n")
         obj, obj1, elf, binp = (os.path.join(d, n) for n in ("c.o", "c1.o", "c.elf", "c.bin"))
         subprocess.run([CLANG, "-target", "x86_64-linux-gnu", "-c", "-o", obj, src2], check=True)
         subprocess.run([OBJCOPY, "--set-section-alignment", ".text=1", obj, obj1], check=True)

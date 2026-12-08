@@ -1,47 +1,81 @@
 #!/bin/bash
-# build_cpaac_zig.sh — cross-build libcpaac.so for Gen5W (glibc 2.25) on macOS with zig cc.
+# build_cpaac_zig.sh — cross-build libcpaac.so for Gen5W (glibc 2.25) on macOS/Linux with zig cc.
 #
-# The real build MUST use the head unit's own libCarPlayAppFramework.so (copy it here first):
-#   FW=/path/libCarPlayAppFramework.so LIBS=/path/to/glibc-2.25/lib OUT=out ./build_cpaac_zig.sh
-# FW is only used for the ABI (any build of the framework links); the runtime NEEDED name is
-# FW_SONAME (default: the path the bridge script expects on the unit).
-set -eu
+# Usage:
+#   FW=unit/libCarPlayAppFramework.so LIBS=unitlibs OUT=out ./build_cpaac_zig.sh
+#
+# FW is used to compute CPAAC_FW_SHA; the runtime DT_NEEDED soname is FW_SONAME
+# (default: /rw_data/om/a/libCarPlayAppFramework.real.so).
+set -euo pipefail
 D=$(cd "$(dirname "$0")" && pwd)
 SRC=${SRC:-$D/../../vendor}
-OPUS=${OPUS:-/tmp/mods/ioniq5-mods-share/iap2-bridge/third_party/opus-1.6.1}
-FW=${FW:?set FW to the unit libCarPlayAppFramework.so}
-LIBS=${LIBS:-/tmp/labengine/lib}
+OPUS=${OPUS:-$D/../../third_party/ioniq5-mods/iap2-bridge/third_party/opus-1.6.1}
+FW=${FW:-$D/unit/libCarPlayAppFramework.so}
+LIBS=${LIBS:-$D/unitlibs}
 OUT=${OUT:-$D/out}
 FW_SONAME=${FW_SONAME:-/rw_data/om/a/libCarPlayAppFramework.real.so}
-ZIG=zig
+ZIG=${ZIG:-zig}
 TGT=x86_64-linux-gnu.2.25
 CC="$ZIG cc -target $TGT"
-NM=/opt/homebrew/opt/llvm@22/bin/llvm-nm
-READELF=/opt/homebrew/opt/llvm@22/bin/llvm-readelf
-OBJDUMP=/opt/homebrew/opt/llvm@22/bin/llvm-objdump
+
+find_llvm_tool() {
+  local name="$1"
+  if command -v "$name" >/dev/null 2>&1; then command -v "$name"; return; fi
+  local d
+  for d in /opt/homebrew/opt/llvm/bin /opt/homebrew/opt/llvm@*/bin /usr/local/opt/llvm/bin /usr/local/opt/llvm@*/bin; do
+    if [ -x "$d/$name" ]; then echo "$d/$name"; return; fi
+  done
+  echo "missing $name (install llvm or set ${name^^})" >&2
+  exit 1
+}
+
+NM=${NM:-$(find_llvm_tool llvm-nm)}
+READELF=${READELF:-$(find_llvm_tool llvm-readelf)}
+OBJDUMP=${OBJDUMP:-$(find_llvm_tool llvm-objdump)}
 
 for f in libc.so.6 libdl.so.2 libpthread.so.0 libm.so.6; do
   [ -s "$LIBS/$f" ] || { echo "missing $LIBS/$f" >&2; exit 1; }
 done
 [ -s "$FW" ] || { echo "missing framework $FW" >&2; exit 1; }
 
-mkdir -p "$OUT"; OBJ="$OUT/opus-obj"; rm -rf "$OBJ"; mkdir -p "$OBJ"
-JOBS=${JOBS:-$(sysctl -n hw.ncpu)}
+mkdir -p "$OUT"
+OBJ="$OUT/opus-obj"
+rm -rf "$OBJ"
+mkdir -p "$OBJ"
+JOBS=${JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)}
 
-OPUS_SRCS=$(cd "$OPUS" && printf 'include celt_sources.mk\ninclude silk_sources.mk\ninclude opus_sources.mk\nall:\n\t@echo $(CELT_SOURCES) $(SILK_SOURCES) $(SILK_SOURCES_FLOAT) $(OPUS_SOURCES) $(OPUS_SOURCES_FLOAT)\n' | make -s -f - all)
+OPUS_SRCS=$(python3 - "$OPUS" <<'PYEOF'
+import os, re, sys
+root = sys.argv[1]
+wanted = {"CELT_SOURCES", "SILK_SOURCES", "SILK_SOURCES_FLOAT", "OPUS_SOURCES", "OPUS_SOURCES_FLOAT"}
+vars_map = {}
+for mk in ("celt_sources.mk", "silk_sources.mk", "opus_sources.mk"):
+    text = open(os.path.join(root, mk), encoding="utf-8").read()
+    text = re.sub(r"\\\n", " ", text)
+    for line in text.splitlines():
+        m = re.match(r"^\s*([A-Z0-9_]+)\s*=\s*(.*)$", line)
+        if m and m.group(1) in wanted:
+            vars_map[m.group(1)] = m.group(2).split()
+out = []
+for k in ("CELT_SOURCES", "SILK_SOURCES", "SILK_SOURCES_FLOAT", "OPUS_SOURCES", "OPUS_SOURCES_FLOAT"):
+    out.extend(vars_map.get(k, []))
+print(" ".join(out))
+PYEOF
+)
 OPUS_VER=$(sed -n 's/^PACKAGE_VERSION="\(.*\)"/\1/p' "$OPUS/package_version")
 OPUS_CFLAGS=(-std=gnu99 -O2 -fPIC -fvisibility=hidden -fno-stack-protector -U_FORTIFY_SOURCE -DOPUS_BUILD -DUSE_ALLOCA
   -DHAVE_LRINTF -DHAVE_LRINT "-DPACKAGE_VERSION=\"$OPUS_VER\"" -DOPUS_EXPORT=
   -I"$OPUS/include" -I"$OPUS/celt" -I"$OPUS/silk" -I"$OPUS/silk/float")
-echo "opus: $(echo $OPUS_SRCS | wc -w) files, $JOBS jobs"
-export OPUS OBJ
+
+echo "opus: $(echo "$OPUS_SRCS" | wc -w | tr -d ' ') files, $JOBS jobs"
 i=0
 for s in $OPUS_SRCS; do
   $CC -c "$OPUS/$s" -o "$OBJ/$(echo "$s" | tr / _).o" "${OPUS_CFLAGS[@]}" &
-  i=$((i+1)); [ $((i % JOBS)) -eq 0 ] && wait
+  i=$((i + 1))
+  [ $((i % JOBS)) -eq 0 ] && wait
 done
 wait
-[ "$(ls "$OBJ" | wc -l)" = "$(echo $OPUS_SRCS | wc -w)" ] || { echo "opus: incomplete build" >&2; exit 1; }
+[ "$(ls "$OBJ" | wc -l | tr -d ' ')" = "$(echo "$OPUS_SRCS" | wc -w | tr -d ' ')" ] || { echo "opus: incomplete build" >&2; exit 1; }
 
 echo 'void cpaac_framework_stub(void) {}' > "$OUT/fwstub.c"
 $CC -shared -fPIC -nostdlib -Wl,-soname,"$FW_SONAME" -o "$OUT/fwstub.so" "$OUT/fwstub.c"
@@ -49,8 +83,9 @@ $CC -shared -fPIC -nostdlib -Wl,-soname,"$FW_SONAME" -o "$OUT/fwstub.so" "$OUT/f
 LIBS_ABS=("$LIBS/libc.so.6" "$LIBS/libdl.so.2" "$LIBS/libpthread.so.0" "$LIBS/libm.so.6")
 [ -s "$LIBS/libgcc_s.so.1" ] && LIBS_ABS+=("$LIBS/libgcc_s.so.1")
 
+# shellcheck disable=SC2086
 $CC -c -fPIC -O2 -Wall -Wextra -Wno-unused-parameter -fno-stack-protector -U_FORTIFY_SOURCE \
-  -fvisibility=hidden -I"$OPUS/include" -o "$OUT/cpaac.o" "$SRC/cpaac.c"
+  -fvisibility=hidden ${CPAAC_CFLAGS:-} -I"$OPUS/include" -o "$OUT/cpaac.o" "$SRC/cpaac.c"
 $CC -shared -fPIC -nostdlib -Wl,--no-as-needed -Wl,-soname,libcpaac.so -Wl,-z,now -Wl,--no-undefined \
   -o "$OUT/libcpaac.so" "$OUT/cpaac.o" "$OBJ"/*.o "${LIBS_ABS[@]}" "$OUT/fwstub.so"
 rm -rf "$OUT/fwstub.c" "$OUT/fwstub.so" "$OBJ" "$OUT/cpaac.o"
@@ -59,8 +94,10 @@ rm -rf "$OUT/fwstub.c" "$OUT/fwstub.so" "$OBJ" "$OUT/cpaac.o"
 bad=$("$OBJDUMP" -T "$OUT/libcpaac.so" | grep -oE 'GLIBC_[0-9.]+' | sort -uV | awk -F_ '{split($2,v,"."); if (v[1]>2 || (v[1]==2 && v[2]>25)) print}')
 [ -z "$bad" ] || { echo "symbol versions newer than glibc 2.25: $bad" >&2; exit 1; }
 "$READELF" -dW "$OUT/libcpaac.so" | grep -qF "Shared library: [$FW_SONAME]" || { echo "$FW_SONAME not NEEDED" >&2; exit 1; }
-echo "built $OUT/libcpaac.so ($(stat -f %z "$OUT/libcpaac.so") B, sha $(shasum -a 256 "$OUT/libcpaac.so" | cut -c1-16))"
+
+SIZE=$(stat -f %z "$OUT/libcpaac.so" 2>/dev/null || stat -c %s "$OUT/libcpaac.so")
 SHA=$(shasum -a 256 "$OUT/libcpaac.so" | cut -d' ' -f1)
 FWSHA=$(shasum -a 256 "$FW" | cut -d' ' -f1)
+echo "built $OUT/libcpaac.so ($SIZE B, sha ${SHA:0:16})"
 { echo "CPAAC_SHA=$SHA"; echo "CPAAC_FW_SHA=$FWSHA"; echo "CPAAC_REAL=$FW_SONAME"; } > "$OUT/cpaac.inc"
 cat "$OUT/cpaac.inc"

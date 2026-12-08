@@ -1,137 +1,130 @@
-# IONIQ 6 — Wireless CarPlay (Gen5W, 260128)
+# IONIQ 6 — Wireless CarPlay (Gen5W_L, 260128)
 
-Working repository for the **wireless CarPlay bridge** on our Hyundai IONIQ 6 head unit.
-Same Gen5W firmware family as the IONIQ 5 (not ccNC; only the update method differs). The unit is
-rooted and there is **no external CarPlay dongle**: the car's own receiver does the AirPlay.
+Native, **dongle-free wireless Apple CarPlay** for rooted Hyundai/Kia **Gen5W_L** head units
+(Linux, build `260128`). The car's own stock AirPlay receiver (`AppProjection`) handles the
+session — no external CarPlay box is needed.
 
-**Status: WORKING** — wireless CarPlay starts by itself at every boot, with media audio from the
-car's speakers; Apple Maps turn-by-turn draws on cluster + HUD; the display scale matches wired.
-Status as of 2026-12-04.
+**Status: WORKING** — starts automatically at every boot with zero-glitch media audio, native
+display scaling, and cluster + HUD turn-by-turn navigation (Apple Maps and Google Maps).
 
-| Component | State |
-|---|---|
-| Wireless CarPlay at boot (no dongle, no Mac) | Working |
-| Phone pairing + AP bootstrap (BT iAP2, `IONIQ6-CarPlay`) | Working |
-| Media audio (AAC-LC 102 via `libcpaac`) | Working |
-| Cluster/HUD turn-by-turn (Apple Maps) | Working |
-| Waze / Google Maps → cluster/HUD TBT | Open — the iAP2 route guidance is the system/Apple Maps path; needs a receiver-side CarPlay maneuver tap (UWP `src/carplay-ar`/DiPO reference) |
-| Display scale / DPI (matches wired) | Fixed |
-| USB-only install/uninstall (`install.sh`, preflight gate) | Working |
-| Siri / phone calls (Opus 16/24 kHz, echo cancelling) | Partial — implemented, not fully re-verified |
-| Ringtone / alerts in PCM (`iap2_alertpcm`) | Partial — flag ready |
-| Intermittent audio pops | Open — output sample-time jumps; Wi-Fi channel/CIM lead |
-| ~1 s delay on car-initiated track changes | Open — iAP2 tunnel hypothesis |
-| Cluster/HU now-playing (artist/title) | Open — no AVRCP; OEM `iAP2Service`/CAN path |
-| CarPlay video on the cluster | Not possible — single AirPlay display by OEM design |
-| CarPlay Ultra via LIVI | TODO — `docs/TODO-CARPLAY-ULTRA-LIVI.md` |
-| Vehicle CAN/DBus mapping | TODO — `docs/TODO-VEHICLE-MAPPING.md` |
-| EV routing (Apple Maps charging stops) | TODO — `docs/TODO-EV-ROUTING.md` |
-| Next car session | TODO — `sniff-on` + `collect` (channel-switch/stutter); wired Now Playing/phone capture in `docs/SESSION-2026-12-03-STICK.md` |
+| Component | Status | Notes |
+|---|---|---|
+| Wireless CarPlay at boot (no dongle) | **Working** | `om-iap2-boot.service` + autostart |
+| Phone pairing + 5 GHz AP bootstrap | **Working** | BT iAP2 via patched `vbtd` + `iap2bt` (`IONIQ6-CarPlay`) |
+| Media audio (AAC-LC 102 via `libcpaac.so`) | **Fixed** | Exact-frame timeline (`frames=1`) + per-handle EMA delay (`ema_ms=500`), 0 glitches ([docs/fixAudio.md](docs/fixAudio.md)) |
+| Display scale / DPI (matches wired) | **Fixed** | AirPlay screen descriptor override |
+| Cluster + HUD turn-by-turn (Apple Maps & Google Maps) | **Working** | Via iAP2 route guidance (`hud_tty=/dev/ttyS1`) |
+| Offline USB install / rollback (`install.sh`) | **Working** | Fail-closed preflight gate + `SHA256SUMS` check |
+| Siri / phone calls (Opus 16/24 kHz + ECNR) | **Partial** | Implemented; needs full re-verification |
+| Ringtone / alerts in PCM (`iap2_alertpcm`) | **Partial** | Opt-in flag ready |
+| Waze → cluster/HUD TBT | **Open** | Waze does not emit iAP2 route guidance |
+| Cluster/HU now-playing (artist/title) | **Open** | Needs OEM `iAP2Service`/CAN path |
+| ~1 s delay on car-initiated track changes | **Open** | iAP2 tunnel hypothesis |
+| CarPlay video on the instrument cluster | **Not possible** | Single `HDMI-A-1` display by OEM hardware design |
+| Vehicle CAN/D-Bus mapping | **TODO** | [docs/TODO-VEHICLE-MAPPING.md](docs/TODO-VEHICLE-MAPPING.md) |
+| EV routing (Apple Maps charging stops) | **TODO** | [docs/TODO-EV-ROUTING.md](docs/TODO-EV-ROUTING.md) |
+| CarPlay Ultra via LIVI | **TODO** | [docs/TODO-CARPLAY-ULTRA-LIVI.md](docs/TODO-CARPLAY-ULTRA-LIVI.md) |
 
-## Install (USB-only)
-
-`./install.sh /Volumes/<STICK>` arms the stick; on insert the payload runs
-`scripts/preflight.sh` (stock `vbtd`/framework hashes + Wi-Fi radio) and refuses unsupported
-units, changing nothing and leaving `INSTALL.log`. Full steps: `docs/INSTALL.md` (from the
-release or from the vendored sources in `third_party/ioniq5-mods/`); target matrix:
-`docs/SUPPORTED.md`; the agent runbook: `AGENTS.md`. Undo:
-`./install.sh --uninstall /Volumes/<STICK>`.
+---
 
 ## How it works
 
 ```mermaid
 flowchart LR
-  phone[iPhone] -- "BT · iAP2 SPP" --> vbtd["patched vbtd"]
-  vbtd -- "FIFO tap (RX/TX)" --> iap2bt["iap2bt · LIVI"]
+  phone[iPhone] -- "BT · iAP2 SPP" --> vbtd["patched vbtd (/tmp/vbtd)"]
+  vbtd -- "FIFO tap (RX/TX)" --> iap2bt["iap2bt (LIVI)"]
   iap2bt -- "0x5703 Wi-Fi creds + 0x4301 StartSession" --> phone
   phone -- "Wi-Fi · 5 GHz AP" --> wlan["wlan0 AP"]
-  phone -- "AirPlay · RTSP :7000" --> app["AppProjection"]
+  phone -- "AirPlay · RTSP :7000" --> app["AppProjection (stock)"]
   app -- "PCM" --> alsa["DeviceALSA → plug:main_mixer"]
-  app -. "log-only diagnostics" .-> shim["libcpaac (shim)"]
+  app -. "AAC/Opus + playout fix + iAP2 tunnel" .-> shim["libcpaac.so (bind-mounted)"]
 ```
 
-The bridge supplies the iAP2-over-Bluetooth bootstrap that this wired-only SKU lacks, records the
-Bluetooth SPP link with a patched `vbtd`, and hands the phone the AP credentials so it reaches the
-car's own AirPlay receiver. Audio needs `libcpaac.so` bound **before** `AppProjection` starts (it
-adds the AAC-LC 102 stream and decodes it with the car's GStreamer).
+1. **Bluetooth iAP2 bootstrap:** Hyundai shipped this SKU wired-only (`vbtd` SPP listen is a stub).
+   A runtime-patched copy of `vbtd` taps the SPP link to `iap2bt`, which authenticates with the
+   car's MFi chip and sends the 5 GHz AP credentials + `CarPlayStartSession`.
+2. **Audio & playout shim (`libcpaac.so`):** Bind-mounted over `/app/lib/libCarPlayAppFramework.so`
+   *before* `AppProjection` starts. It advertises AAC-LC 102 + Opus, decodes via the unit's
+   GStreamer, encodes mic audio with statically linked `libopus`, bridges in-session iAP2, and
+   eliminates audio pops with an exact-frame timeline + per-handle smoothed `snd_pcm_delay`.
 
-## Repository map
+---
 
-| Path | What it is |
-|---|---|
-| `docs/REPRODUCE.md` | **From-zero reproducible recipe** (inputs → build → bundle → no-SSH stick activation → verify) |
-| `docs/ARCHITECTURE.md` | Data path, boot sequence, OEM integration, USB control state machine |
-| `docs/RUNBOOK.md` | Operating recipe: build → deploy → verify → troubleshoot |
-| `docs/TESTING.md` | Car-session checklist (AP toggle, deploy, captures, A/B, recovery) |
-| `docs/FINDINGS-2026-12-02.md` | Measurements: display descriptors, HUD/playout, audio output path |
-| `docs/FINDINGS-2026-12-03.md` | Wired iAP2Service capture: frames, NowPlaying/artwork, display 292x110, session-bus issue |
-| `build/iap2-bridge/` | Generator, bundle/push scripts, `build_iap2bt.sh`, `build_cpaac_zig.sh`, `cave.s`/vbtd patch, `collect_from_unit.sh`, boot unit |
-| `templates/iap2_bridge.sh.in` | Modified upstream orchestration script |
-| `vendor/cpaac.c` | Modified shim (audio fix + diagnostics) |
-| `usb-control/` | Offline AP↔stock toggle, deploy (installs boot unit + autostart), collect — via the jailbreak's USB payload listener (SINON in our runs) |
-| `scripts/` | `prepare-stick.sh`, `build-socketonly-shim.sh`, `capture-cluster.sh`, `install-boot-unit.sh` |
-| `CHANGES.md` | What we changed vs the upstream ioniq5-mods share |
+## Quick start (USB-only install)
 
-## Reading path
+> **Prerequisites:** Rooted Linux Gen5W_L (`260128`) with a Broadcom Wi-Fi radio and writable
+> `/rw_data`. Android Gen5W units and Wi-Fi-less units (some EV6 trims) are **not supported**.
+> See [docs/SUPPORTED.md](docs/SUPPORTED.md) and [docs/INSTALL.md](docs/INSTALL.md).
 
-1. `docs/ARCHITECTURE.md` — get the mental model (5 minutes).
-2. `docs/REPRODUCE.md` — build and activate from a clean checkout.
-3. `docs/RUNBOOK.md` — day-to-day operating recipe and troubleshooting.
-4. `docs/TESTING.md` — what to do in the car.
-5. `docs/FINDINGS-2026-12-02.md` — the evidence behind the open items.
-
-## Quick start (reproducible)
-
-The full from-zero recipe is in **`docs/REPRODUCE.md`**; short version:
+### 1. Build from source (macOS)
 
 ```sh
-cd build/iap2-bridge
-HOST=uname@<unit> PORT=2222 ./collect_from_unit.sh   # unit framework/libs/stock vbtd
-SHARE=/path/to/iap2-bridge-share ./build_iap2bt.sh   # or the share's prebuilt iap2bt
-OPUS=/path/to/share/third_party/opus-1.6.1 ../../scripts/build-socketonly-shim.sh
-CPINC=/tmp/cpaac-sock/cpaac.inc SHARE=/path/to/share ./make_bundle.sh
+# 1. Collect your own unit's proprietary inputs over SSH (never committed)
+HOST=<ssh-user>@<unit> PORT=2222 build/iap2-bridge/collect_from_unit.sh
 
-cd ../..
-BUNDLE=build/iap2-bridge/bundle scripts/prepare-stick.sh /Volumes/<stick> deploy
+# 2. Build iap2bt (static musl Rust), libcpaac.so (Zig -> glibc 2.25), and the bundle
+build/iap2-bridge/build_iap2bt.sh
+scripts/build-socketonly-shim.sh
+CPINC=/tmp/cpaac-sock/cpaac.inc build/iap2-bridge/make_bundle.sh
+
+# 3. Assemble release and arm a USB stick
+scripts/make-release.sh
+./install.sh /Volumes/<STICK>
 ```
 
-The `deploy` marker copies the bundle, installs the systemd boot unit, sets autostart and reboots;
-pair the phone once. **No SSH is needed for the activation.**
+### 2. Install in the car (parked, no SSH required)
 
-Runtime A/B knobs (persistent files or USB stick):
+1. Turn ignition/accessory on and wait for the head unit to finish booting.
+2. Insert the USB stick. The payload runs `scripts/preflight.sh` (verifying stock hashes and the
+   Broadcom Wi-Fi radio) and checks `SHA256SUMS`. If anything mismatches, it exits untouched and
+   writes `INSTALL.log`.
+3. On success, it installs the bundle + `om-iap2-boot.service`, enables autostart, and reboots.
+   Remove the stick during reboot.
+4. Pair your iPhone once over Bluetooth and accept the CarPlay prompt.
 
-```
-/rw_data/om/iap2/display.conf   n1=… n2=… n3=… n4=… n5=… n6=…
-/rw_data/om/iap2/alsa.conf      buffer_us=… period_us=… resample=0|1
-/rw_data/om/iap2/margin.conf    extra_ms=…
-/rw_data/om/iap2/extra.conf     hud_tty=/dev/ttyS1   (cluster/HUD turn-by-turn)
-USB: iap2_display.conf / iap2_alsa.conf / iap2_margin.conf
-```
+### 3. Rollback
 
-## Access & recovery
+- **Full uninstall:** `./install.sh --uninstall /Volumes/<STICK>` and insert in the car.
+- **Temporary stock boot (home Wi-Fi + SSH):** place an empty `disable-ap` file at the stick root
+  and insert; `enable-ap` restores wireless CarPlay. See [usb-control/README.md](usb-control/README.md).
 
-- While the bridge runs, `wlan0` is the AP (`IONIQ6-CarPlay`, 5 GHz ch149). The unit is reachable
-  from an AP client at the address `wlan0` has (runs: `192.168.68.150:2222`; upstream documents
-  `10.42.0.1`). The Mac loses home internet on that AP: tether via iPhone USB or Ethernet.
-- To get SSH at home **without joining the AP**, use the USB control payload: a `disable-ap` marker
-  removes autostart, reboots stock, and the Wi-Fi/SSH payload brings up the home network.
-  `enable-ap` restores AP/CarPlay. See `usb-control/README.md`.
-- Emergency with no AP: insert the jailbreak payload stick at boot (station Wi-Fi + dropbear). The two
-  are mutually exclusive on `wlan0`.
-- Rollback: `sh /rw_data/om/iap2/iap2_bridge.sh off`, remove `/rw_data/om/iap2/autostart`, reboot.
+---
 
-## Hardware / environment
+## Repository layout
 
-| | |
+| Path | Description |
 |---|---|
-| Car | Hyundai IONIQ 6, EU (same Gen5W firmware as the IONIQ 5; not ccNC) |
-| Firmware | `CE_E.EUR.S5W_L.001.001.260128` (update method differs from the IONIQ 5; stack does not) |
-| Unit | rooted , dropbear SSH :2222, `/rw_data` writable |
-| SoC / Wi-Fi / BT | Intel Atom A3930, BCM4359 (dhd), kernel 4.1 |
+| [vendor/cpaac.c](vendor/cpaac.c) | `libcpaac.so` shim: AAC/Opus codecs, `/info` & Bonjour identity, in-session iAP2 tunnel, exact-frame playout fix |
+| [templates/iap2_bridge.sh.in](templates/iap2_bridge.sh.in) | Head-unit runtime orchestration (`boot`, `bootrun`, `on`, `status`, `off`) |
+| [usb-control/payload.sh](usb-control/payload.sh) | Offline USB stick controller (preflight, deploy, rollback, AP/stock toggle, live audio switches) |
+| [usb-control/probes.sh](usb-control/probes.sh) | Optional read-only UI/rootfs/D-Bus probes (not required for CarPlay) |
+| [build/iap2-bridge/](build/iap2-bridge/) | Host build pipeline (`collect_from_unit.sh`, `mkpatch_mac.py`, `cave.s`, `build_cpaac_zig.sh`, `make_bundle.sh`) |
+| [scripts/](scripts/) | `preflight.sh`, `make-release.sh`, `prepare-stick.sh`, `build-socketonly-shim.sh`, `capture-cluster.sh` |
+| [install.sh](install.sh) | One-command USB stick installer / uninstaller |
+| [docs/](docs/) | [ARCHITECTURE.md](docs/ARCHITECTURE.md), [INSTALL.md](docs/INSTALL.md), [REPRODUCE.md](docs/REPRODUCE.md), [RUNBOOK.md](docs/RUNBOOK.md), [fixAudio.md](docs/fixAudio.md), [SUPPORTED.md](docs/SUPPORTED.md), and roadmap TODOs |
+| [third_party/ioniq5-mods/](third_party/ioniq5-mods/) | Vendored GPL-3.0 upstream base (`iap2bt` Rust source + `opus-1.6.1`) |
 
-## Credits & license
+---
 
-Builds on the `ioniq5-mods` iap2-bridge share and **LIVI** (https://github.com/f-io/LIVI,
-GPL-3.0-or-later). `vendor/cpaac.c` and `templates/iap2_bridge.sh.in` are derived from it and keep
-its license. See `LICENSE` and `NOTICE.md`. Binaries, secrets (`AP.txt`, PSK) and the unit's
-firmware files are **not** committed.
+## Runtime & diagnostics flags
+
+Compiled defaults require **no configuration files** (`frames=1`, `ema_ms=500`, heavy diagnostics
+and UDP sniffing **off** by default to protect eMMC flash).
+
+| Stick marker | Effect |
+|---|---|
+| `disable-ap` / `enable-ap` | Switch between stock boot (home Wi-Fi + SSH) and CarPlay AP |
+| `collect` / `collect-keep` | Copy logs + system diagnostics to `collected/` and `diag/` (no reboot) |
+| `diag-on` / `diag-off` | Enable/disable heavy diagnostics (DLT live collector, channel monitor, shim WAV/spectral check) |
+| `sniff-on` / `sniff-off` | Enable/disable 15-minute UDP pcap capture on `wlan0` at boot |
+| `frames-off` / `frames-on` | Live A/B toggle for exact-frame timeline |
+| `delay-off` / `delay-on` | Live A/B toggle for `snd_pcm_delay` EMA smoothing |
+| `finalize` | Reset persistent audio config to compiled defaults, re-arm autostart, dump state |
+| `reboot` | Clean head-unit reboot (no pinhole) |
+
+---
+
+## Hardware & credits
+
+- **Target:** Hyundai IONIQ 6 (EU), Gen5W_L firmware `CE_E.EUR.S5W_L.001.001.260128`, Intel Atom A3930, Broadcom BCM4359 (`bcmdhd`), Linux 4.1, glibc 2.25.
+- **Credits & license:** Built on `ioniq5-mods` and [LIVI](https://github.com/f-io/LIVI) (GPL-3.0-or-later). See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md). Proprietary Hyundai/LG binaries, secrets (`AP.txt`), and unit logs are never committed.

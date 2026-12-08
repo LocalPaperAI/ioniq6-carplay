@@ -1,97 +1,94 @@
-/* cpaac.c - wireless CarPlay media audio for the Gen5W_L head unit (AppProjection shim).
+/* cpaac.c - wireless CarPlay media audio & session shim for Hyundai/Kia Gen5W_L (AppProjection).
  *
  * Over Wi-Fi the iPhone sends media audio on AirPlay stream type 102 ("MainHigh") as AAC-LC, and
- * only if the receiver lists that stream in its /info audioFormats. This SKU's CarPlay stack was
- * built wired-only in two places (RE notes: iap2-bridge/README.md "Media audio"):
+ * only if the receiver advertises it in /info audioFormats. This wired-only SKU lacks both:
  *   1. libCarPlayAppFramework's getAudioFormats emits 8 fixed PCM entries (types 100/101), no 102;
- *   2. libCarPlayMediaFramework's AudioConverter is AudioConverterStub.c: 'aac ' -> 'lpcm' is
- *      "accepted" but FillComplexBuffer returns 1024 frames of nothing.
- * This library is loaded into AppProjection as "libCarPlayAppFramework.so": it is bind-mounted over
- * /app/lib/libCarPlayAppFramework.so, which the loader reaches through the trusted /usr/lib symlink
- * even in AppProjection's secure-execution mode. AppProjection itself stays the genuine,
- * signature-checked binary; we NEED a copy of the genuine framework by absolute path. It fixes both:
- *   - AirPlayInfoArrayAddAudioFormat / AddAudioLatency: after the (100, "media") entry, also add
- *     (102, "media", AAC-LC 48k), and Opus is added to default/alert/telephony/speechRecognition
- *     and 101/default, both directions where there is an input (as LIVI's receiver; 16/24 kHz only
- *     there, for the car's echo canceller); latencies of 100/"media" and 100/"default" mirrored to 102;
- *   - AudioConverterNew/Dispose/Reset/SetProperty/FillComplexBuffer: an 'aac ' or 'opus' -> 16-bit
- *     'lpcm' converter decodes for real with the unit's own GStreamer avdec_aac/avdec_opus, driven
- *     synchronously from the caller's thread (our own src pad -> avdec_aac -> audioconvert ->
- *     appsink callback). An lpcm -> 'opus' microphone converter encodes with the libopus compiled
- *     in (the unit has no encoder and its stub crashes AppProjection). Every other converter is
- *     passed to the original (RTLD_NEXT);
- *   - _AudioStreamSetProperty: a stream of type 102 is told it is 100, so its audio goes to the
- *     main-audio ALSA device instead of the alt-audio one;
- *   - AirPlayGetFeatures: also sets feature bits 8, 20 (AAC-LC), 22 (unencrypted audio) and 30, as LIVI;
- *   - HTTPHeader_AddFieldF (trampoline) + /info: tell the phone receiver version 950.7.1 (LIVI's)
- *     instead of this SDK's 320.17.6, when /run/iap2bt/cpaac.ids says so;
- *   - AirPlayCopyServerInfo: fills /info's zero deviceID / missing bluetoothIDs from
- *     /run/iap2bt/cpaac.ids (written by the bridge script) and logs the first replies.
- *   - AirPlayReceiverSession(Platform)Control/PlatformFinalize: carries the phone's iAPSendMessage
- *     iAP2 to the bridge and the bridge's back (iAP2 inside the session, see "iAP2 inside");
- * Kill switch: if /run/iap2bt/cpaac.off exists, nothing is added or changed and no converter is taken.
- * Log: appends to /run/iap2bt/cpaac.log if that file exists (never creates it).
+ *   2. libCarPlayMediaFramework's AudioConverter is a stub ('aac ' -> 'lpcm' returns silence).
  *
- * Built against the unit's glibc 2.25 (see build.sh); every GLib/GStreamer/CoreUtils function is
- * looked up at run time with dlsym, so the only link-time dependencies are libc/libdl/libpthread/libm
- * and the real libCarPlayAppFramework.so; libopus is linked in statically (third_party, build.sh). */
+ * Loaded into AppProjection by bind-mounting over /app/lib/libCarPlayAppFramework.so (which the
+ * loader reaches via the trusted /usr/lib symlink even under AT_SECURE=1). AppProjection itself
+ * remains the unmodified, signature-checked binary, while this shim links the genuine framework
+ * copy by absolute path.
+ *
+ * Responsibilities:
+ *   - Format/latency advertisement: adds type 102 AAC-LC 48 kHz + Opus (16/24 kHz for mic streams
+ *     to match the car's echo canceller, 16/24/48 kHz for output-only).
+ *   - Audio codecs: decodes AAC-LC / Opus via the unit's GStreamer (avdec_aac / avdec_opus);
+ *     encodes microphone PCM -> Opus via statically linked libopus.
+ *   - Main-audio routing: maps stream type 102 -> 100 in _AudioStreamSetProperty so media plays
+ *     through plug:main_mixer instead of alt-audio.
+ *   - Identity & features: sets AirPlay feature bits (8, 20, 22, 30), fills /info deviceID,
+ *     bluetoothIDs, sourceVersion, extendedFeatures, and fixes Bonjour TXT records.
+ *   - In-session iAP2: bridges iAPSendMessage and the encrypted type-130 data stream to iap2bt.
+ *   - Playout fix (2026-12-06): exact-frame timeline (frames=1) + per-handle smoothed snd_pcm_delay
+ *     EMA (ema_ms=500) to eliminate 1 ms quantisation and 18 ms burst swings.
+ *
+ * Kill switch: /run/iap2bt/cpaac.off disables all hooks cleanly.
+ * Diagnostics: /run/iap2bt/cpaac.diag enables optional PCM spectral checks and WAV capture.
+ *
+ * Compile-time options:
+ *   -DCPAAC_ALSA_WRITE_HOOKS=1   Enable ALSA write/hw_params diagnostic hooks (off by default).
+ *   -DCPAAC_IAP2_LOG_MAX=N       Max /tmp/iAp2Socket frames to hex-log (default 2000).
+ */
 #define _GNU_SOURCE
 #include <dlfcn.h>
-#include <sys/syscall.h>
-#include <unistd.h>
 #include <errno.h>
-#include <math.h>
 #include <fcntl.h>
+#include <math.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <sys/un.h>
 #include <opus.h>
+
+#ifndef CPAAC_ALSA_WRITE_HOOKS
+#define CPAAC_ALSA_WRITE_HOOKS 0
+#endif
+#ifndef CPAAC_IAP2_LOG_MAX
+#define CPAAC_IAP2_LOG_MAX 2000
+#endif
 
 #define EXPORT __attribute__((visibility("default")))
 #define FOURCC(a, b, c, d) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(d))
 #define FMT_AAC FOURCC('a', 'a', 'c', ' ')
 #define FMT_OPUS FOURCC('o', 'p', 'u', 's')
 #define FMT_LPCM FOURCC('l', 'p', 'c', 'm')
-#define PROP_MAGIC_COOKIE FOURCC('d', 'm', 'g', 'c') /* kAudioConverterDecompressionMagicCookie */
+#define PROP_MAGIC_COOKIE FOURCC('d', 'm', 'g', 'c')
 #define AAC_LC_44K_STEREO (1ULL << 22)
 #define AAC_LC_48K_STEREO (1ULL << 23)
-#define OPUS_MONO_16K_24K ((1ULL << 28) | (1ULL << 29))	/* Opus 16k|24k mono */
-#define OPUS_MONO_ALL (OPUS_MONO_16K_24K | (1ULL << 30))	/* + 48k */
-#define ERR_PARAM ((int32_t)0xffffe5a9) /* what the stub returns for a too-small output buffer */
+#define OPUS_MONO_16K_24K ((1ULL << 28) | (1ULL << 29))
+#define OPUS_MONO_ALL (OPUS_MONO_16K_24K | (1ULL << 30))
+#define ERR_PARAM ((int32_t)0xffffe5a9)
 #define ERR_FORMAT ((int32_t)0xffffe5b1)
-#define CONV_MAGIC 0x63706161u /* "cpaa" */
+#define CONV_MAGIC 0x63706161u
 #define FRAMES_PER_PACKET 1024
+
 #ifndef CPAAC_RUNDIR
-#define CPAAC_RUNDIR "/run/iap2bt" /* the bridge's runtime dir; tests build with their own */
+#define CPAAC_RUNDIR "/run/iap2bt"
 #endif
 #define OFF_FLAG CPAAC_RUNDIR "/cpaac.off"
+#define DIAG_FLAG CPAAC_RUNDIR "/cpaac.diag"
 #define LOG_FILE CPAAC_RUNDIR "/cpaac.log"
+#define LOG_MAX_BYTES (4u * 1024u * 1024u)
 #define OPUS48_FLAG CPAAC_RUNDIR "/cpaac.opus48"
-/* stick iap2_alertpcm: no Opus on the output-only entries (100/alert, 101/default), so the phone sends
- * the ringtone, alerts and navigation prompts in the car's own PCM (as over the cable) */
 #define ALERTPCM_FLAG CPAAC_RUNDIR "/cpaac.alertpcm"
-/* runtime-tunable fix candidates, written by the bridge from USB stick files ($R is tmpfs):
- *  - cpaac.display: n1=.. .. n6=.. override the six numbers of the AirPlay screen descriptor.
- *    CarPlay/DPI is negotiated ONLY there (displayInfo/viewAreas widthPixels/heightPixels/
- *    maxFPS/widthPhysical/heightPhysical/features), not over iAP2.
- *  - cpaac.margin: extra_ms=NNN adds playout margin to the 102 media stream (underrun pops). */
 #define DISPLAY_CONF CPAAC_RUNDIR "/cpaac.display"
 #define MARGIN_CONF CPAAC_RUNDIR "/cpaac.margin"
 #define SMOOTH_CONF CPAAC_RUNDIR "/cpaac.smooth"
-#define DELAY_CONF  CPAAC_RUNDIR "/cpaac.delay"
-#define FRAMES_DEFAULT 1 /* exact-frame timeline: measured 0 AirPlay glitches, 0 sample-time jumps (2026-12-06) */
-#define DELAY_DEFAULT_MS 500 /* the delay moves in whole ms (1008..1872 frames seen): smooth it by default */
-/* the decoded PCM of 48 kHz Opus streams (ringtone, alerts, prompts; calls are 16/24 kHz unless
- * cpaac.opus48) goes to cpaac-<n>.wav, n 1-4 in turn, the first WAV_SECONDS of each */
+#define DELAY_CONF CPAAC_RUNDIR "/cpaac.delay"
+#define FRAMES_DEFAULT 1
+#define DELAY_DEFAULT_MS 500
 #define WAV_DIR CPAAC_RUNDIR
 #define WAV_SECONDS 15
 #define WAV_FILES 4
@@ -106,8 +103,17 @@ typedef struct { uint32_t n; ABuf b[1]; } ABL;
 typedef struct { int64_t start; uint32_t var_frames, size; } APD;
 typedef int32_t (*InProc)(void *conv, uint32_t *io_packets, ABL *io_data, APD **out_desc, void *user);
 
-/* ---- log ---- */
+/* ---- logging & cached hot-path config ---- */
 static pthread_mutex_t g_log_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_log_capped;
+
+static double mono_ms(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
+}
+
 static void L(const char *f, ...)
 {
 	char b[512];
@@ -122,10 +128,25 @@ static void L(const char *f, ...)
 	b[n++] = '\n';
 	pthread_mutex_lock(&g_log_mu);
 	int fd = open(LOG_FILE, O_WRONLY | O_APPEND | O_CLOEXEC);
-	if (fd >= 0) { (void)!write(fd, b, n); close(fd); }
+	if (fd >= 0) {
+		off_t sz = lseek(fd, 0, SEEK_END);
+		if (sz >= (off_t)LOG_MAX_BYTES) {
+			if (!g_log_capped) {
+				static const char cap_msg[] = "[cpaac] log size cap reached (4 MB) - further logging paused\n";
+				(void)!write(fd, cap_msg, sizeof cap_msg - 1);
+				g_log_capped = 1;
+			}
+		} else {
+			g_log_capped = 0;
+			(void)!write(fd, b, (size_t)n);
+		}
+		close(fd);
+	}
 	pthread_mutex_unlock(&g_log_mu);
 }
+
 static int disabled(void) { return access(OFF_FLAG, F_OK) == 0; }
+static int diag_enabled(void) { return access(DIAG_FLAG, F_OK) == 0; }
 
 /* key=value lines in a run-dir config file (space/tab/CR trimmed); 1 and *out when found */
 static int conf_get(const char *path, const char *key, long *out)
@@ -149,6 +170,45 @@ static int conf_get(const char *path, const char *key, long *out)
 	}
 	fclose(f);
 	return found;
+}
+
+/* Cached view of hot-path flags/configs (refreshed at most once per second) so audio callbacks
+ * never do per-frame fopen/access syscalls. */
+typedef struct {
+	pthread_mutex_t mu;
+	double last_ms;
+	int init;
+	int off;
+	long frames;
+	long smooth_ms;
+	long delay_ema_ms;
+} HotCfg;
+
+static HotCfg g_cfg = {PTHREAD_MUTEX_INITIALIZER, 0, 0, 0, FRAMES_DEFAULT, 0, DELAY_DEFAULT_MS};
+
+static void hot_cfg_get(int *off, long *frames, long *smooth_ms, long *delay_ema_ms)
+{
+	double now = mono_ms();
+	pthread_mutex_lock(&g_cfg.mu);
+	if (!g_cfg.init || (now - g_cfg.last_ms) >= 1000.0) {
+		g_cfg.off = access(OFF_FLAG, F_OK) == 0;
+		long fm = FRAMES_DEFAULT;
+		if (conf_get(SMOOTH_CONF, "frames", &fm) && fm == 0) fm = 0;
+		g_cfg.frames = fm;
+		long sm = 0;
+		if (conf_get(SMOOTH_CONF, "max_ms", &sm) && sm < 0) sm = 0;
+		g_cfg.smooth_ms = sm;
+		long ema = DELAY_DEFAULT_MS;
+		if (conf_get(DELAY_CONF, "ema_ms", &ema) && ema < 0) ema = 0;
+		g_cfg.delay_ema_ms = ema;
+		g_cfg.last_ms = now;
+		g_cfg.init = 1;
+	}
+	if (off) *off = g_cfg.off;
+	if (frames) *frames = g_cfg.frames;
+	if (smooth_ms) *smooth_ms = g_cfg.smooth_ms;
+	if (delay_ema_ms) *delay_ema_ms = g_cfg.delay_ema_ms;
+	pthread_mutex_unlock(&g_cfg.mu);
 }
 
 /* ---- the originals ---- */
@@ -427,7 +487,8 @@ static void fix_ids(void *info)
 		memcpy(want, x + 17, xn), want[xn] = 0;
 		void *k = str(NULL, "extendedFeatures", 0x08000100), *arr = NULL;
 		int ok = k && !get(info, k);
-		for (char *tok = strtok(want, ","); ok && tok; tok = strtok(NULL, ","))
+		char *saveptr = NULL;
+		for (char *tok = strtok_r(want, ",", &saveptr); ok && tok; tok = strtok_r(NULL, ",", &saveptr))
 			ok = append(&arr, tok, (size_t)-1) == 0;
 		if (ok && arr) {
 			set(info, k, arr);
@@ -458,21 +519,31 @@ EXPORT int32_t AirPlayCopyHomeKitPairingIdentity(char **out_id, uint8_t *out_pk)
 	if (!real) return ERR_PARAM;
 	int32_t st = real(out_id, out_pk);
 	if (st == 0 && !g_pk_hex[0]) {
-		uint8_t pk[32];
-		char *id = NULL;
-		if (real(&id, pk) == 0) {
-			for (int i = 0; i < 32; i++) snprintf(g_pk_hex + 2 * i, 3, "%02x", pk[i]);
+		uint8_t pk_local[32];
+		uint8_t *pk_src = out_pk;
+		char *id_local = NULL;
+		const char *id_src = (out_id && *out_id) ? *out_id : NULL;
+		int ok = (pk_src != NULL);
+		if (!ok) {
+			if (real(&id_local, pk_local) == 0) {
+				pk_src = pk_local;
+				if (!id_src) id_src = id_local;
+				ok = 1;
+			}
+		}
+		if (ok) {
+			for (int i = 0; i < 32; i++) snprintf(g_pk_hex + 2 * i, 3, "%02x", pk_src[i]);
 			char buf[256];
-			int n = snprintf(buf, sizeof buf, "pk=%s\npi=%s\n", g_pk_hex, id ? id : "");
+			int n = snprintf(buf, sizeof buf, "pk=%s\npi=%s\n", g_pk_hex, id_src ? id_src : "");
 			int fd = open(PK_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
 			if (fd >= 0) {
 				(void)!write(fd, buf, (size_t)n);
 				close(fd);
 				rename(PK_FILE ".tmp", PK_FILE);
 			}
-			L("identity: receiver pi %s, public key %.16s... -> %s", id ? id : "?", g_pk_hex, fd >= 0 ? PK_FILE : "(not written)");
-			free(id);
+			L("identity: receiver pi %s, public key %.16s... -> %s", id_src ? id_src : "?", g_pk_hex, fd >= 0 ? PK_FILE : "(not written)");
 		}
+		free(id_local);
 	}
 	return st;
 }
@@ -549,9 +620,10 @@ typedef void (*SessFinFn)(void *session);
 typedef int32_t (*SendIapFn)(void *session, const void *data, void *completion, void *ctx);
 
 static pthread_mutex_t g_tun_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_sess_mu = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 static pthread_once_t g_tun_once = PTHREAD_ONCE_INIT;
 static int g_tun_up = -1;
-static void *volatile g_session;
+static void *g_session;
 static unsigned long g_tun_in, g_tun_out, g_tun_fail;
 
 static const void *cfkey(const char *s)
@@ -583,6 +655,8 @@ static void *tun_down_thread(void *arg)
 	unsigned char *buf = malloc(TUN_MAX);
 	if (!send || !mk || !rel || !buf) {
 		L("tunnel: SendiAPMessage/CFDataCreate missing - bridge->phone direction off");
+		free(buf);
+		close(fd);
 		return NULL;
 	}
 	for (;;) {
@@ -591,16 +665,24 @@ static void *tun_down_thread(void *arg)
 		uint32_t n = (uint32_t)h[0] << 24 | (uint32_t)h[1] << 16 | (uint32_t)h[2] << 8 | h[3];
 		if (n > TUN_MAX || read_full(fd, buf, n)) {
 			L("tunnel: bad record from the bridge (%u bytes) - direction off", n);
+			free(buf);
+			close(fd);
 			return NULL;
 		}
-		void *session = g_session;
-		if (!session) {
+		void *d = mk(NULL, buf, n);
+		int32_t st = -1;
+		int had_session = 0;
+		pthread_mutex_lock(&g_sess_mu);
+		if (g_session) {
+			had_session = 1;
+			st = d ? send(g_session, d, NULL, NULL) : -1;
+		}
+		pthread_mutex_unlock(&g_sess_mu);
+		if (d) rel(d);
+		if (!had_session) {
 			L("tunnel: %u bytes from the bridge with no session - dropped", n);
 			continue;
 		}
-		void *d = mk(NULL, buf, n);
-		int32_t st = d ? send(session, d, NULL, NULL) : -1;
-		if (d) rel(d);
 		g_tun_out++;
 		if (st != 0) g_tun_fail++;
 		if (g_tun_out <= 3 || (st != 0 && g_tun_fail <= 5) || g_tun_out % 500 == 0)
@@ -686,7 +768,9 @@ static int session_command(void *session, const void *cmd, const void *params, c
 	}
 	if (disabled()) return 0;
 	if (strcmp(name, "startSession") == 0) {
+		pthread_mutex_lock(&g_sess_mu);
 		g_session = session;
+		pthread_mutex_unlock(&g_sess_mu);
 		tun_send(1, NULL, 0);
 		return 0;
 	}
@@ -697,7 +781,9 @@ static int session_command(void *session, const void *cmd, const void *params, c
 		L("tunnel: iAPSendMessage without a data blob - passed on");
 		return 0;
 	}
+	pthread_mutex_lock(&g_sess_mu);
 	if (!g_session) g_session = session;
+	pthread_mutex_unlock(&g_sess_mu);
 	if (tun_send(2, p, (uint32_t)n) != 0) return 0;
 	if (++g_tun_in <= 3 || g_tun_in % 500 == 0) L("tunnel: <- phone %ld bytes (%lu in)", n, g_tun_in);
 	return 1;
@@ -723,8 +809,14 @@ EXPORT void AirPlayReceiverSessionPlatformFinalize(void *session)
 {
 	static SessFinFn real;
 	if (!real) real = (SessFinFn)next("AirPlayReceiverSessionPlatformFinalize");
+	int ended = 0;
+	pthread_mutex_lock(&g_sess_mu);
 	if (session && session == g_session) {
 		g_session = NULL;
+		ended = 1;
+	}
+	pthread_mutex_unlock(&g_sess_mu);
+	if (ended) {
 		tun_send(3, NULL, 0);
 		L("tunnel: session ended (%lu in, %lu out, %lu failed)", g_tun_in, g_tun_out, g_tun_fail);
 	}
@@ -772,7 +864,8 @@ static void enable_features(const void *request, void **response)
 	void *arr = NULL, *copy = NULL;
 	char said[96] = "";
 	if (!offered || tid(offered) != atid() || !ke || get(*response, ke)) goto out;
-	for (char *tok = strtok(want, ","); tok; tok = strtok(NULL, ",")) {
+	char *saveptr = NULL;
+	for (char *tok = strtok_r(want, ",", &saveptr); tok; tok = strtok_r(NULL, ",", &saveptr)) {
 		long i, c = count(offered);
 		for (i = 0; i < c && !is_type(at(offered, i), tok); i++) ;
 		if (i == c) continue;
@@ -854,9 +947,17 @@ static void *ds_thread(void *arg)
 	OpenFn open_frame = (OpenFn)dlsym(RTLD_DEFAULT, "chacha20_poly1305_decrypt_all_64x64");
 	unsigned char *sealed = malloc(0x4000 + 18 + 65536), *plain = malloc(1u << 23);
 	while (open_frame && sealed && plain && d->gen == g_ds_gen) {
+		struct pollfd pf = {d->lfd, POLLIN, 0};
+		int pr = poll(&pf, 1, 500);
+		if (pr == 0) continue;
+		if (pr < 0) {
+			if (errno == EINTR) continue;
+			break;
+		}
+		if (d->gen != g_ds_gen) break;
 		int cfd = accept(d->lfd, NULL, NULL);
 		if (cfd < 0) {
-			if (errno == EINTR) continue;
+			if (errno == EINTR || errno == EAGAIN) continue;
 			break;
 		}
 		if (d->gen != g_ds_gen) { close(cfd); break; }
@@ -1327,13 +1428,6 @@ static OpusEncoder *mic_encoder(const ASBD *src, const ASBD *dst, uint32_t frame
 	return e;
 }
 
-static double mono_ms(void)
-{
-	struct timespec t;
-	clock_gettime(CLOCK_MONOTONIC, &t);
-	return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
-}
-
 static void decode_time(double ms);
 
 /* ---- audio check: what the phone sends, measured on the decoded PCM ----
@@ -1581,7 +1675,7 @@ EXPORT int32_t AudioConverterNew(const ASBD *src, const ASBD *dst, void **out)
 				L("AudioConverterNew: %s %u Hz x%u (%u frames/packet) -> lpcm %u Hz x%u/16 - decoding with %s",
 				  opus ? "Opus" : "AAC-LC", src->rate, src->channels, fpp, dst->rate, dst->channels,
 				  opus ? "avdec_opus" : "avdec_aac");
-				if (opus && src->rate == 48000 && access(OPUS48_FLAG, F_OK) != 0) wav_open(c);
+				if (opus && src->rate == 48000 && diag_enabled() && access(OPUS48_FLAG, F_OK) != 0) wav_open(c);
 				pipe_up(c); /* now, on the setup thread: the first build loads plugins (~0.1 s) */
 				return 0;
 			}
@@ -1613,7 +1707,7 @@ EXPORT int32_t AudioConverterDispose(void *conv)
 	else {
 		L("AudioConverterDispose: %lu packets, %lu frames out, %lu silent, %lu decode misses", c->packets,
 		  c->frames_out, c->silent, c->errors);
-		check_done(c);
+		if (diag_enabled()) check_done(c);
 		wav_close(c);
 	}
 	if (c->opus) opus_encoder_destroy(c->opus);
@@ -1710,7 +1804,7 @@ EXPORT int32_t AudioConverterFillComplexBuffer(void *conv, InProc proc, void *us
 		frames = (uint32_t)(c->pcm_len / bpf);
 		if (frames > cap) frames = cap;
 		memcpy(out->b[0].data, c->pcm, (size_t)frames * bpf);
-		check_audio(c, (const int16_t *)c->pcm, frames);
+		if (diag_enabled()) check_audio(c, (const int16_t *)c->pcm, frames);
 		wav_write(c, c->pcm, frames);
 		memmove(c->pcm, c->pcm + (size_t)frames * bpf, c->pcm_len - (size_t)frames * bpf);
 		c->pcm_len -= (size_t)frames * bpf;
@@ -1753,13 +1847,41 @@ EXPORT int32_t _AudioStreamSetProperty(void *stream, const void *prop, const voi
 	return st;
 }
 
-/* ---- ALSA delay / avail, log-only ---- */
-/* ALSA delay diagnostics (log only): the caller's position is samplesWritten - getDelay(), so the
- * question is whether snd_pcm_delay() moves in whole milliseconds (multiples of 48 frames at 48 kHz).
- * Values only, forwarded untouched. */
+/* ---- ALSA delay smoothing & avail diagnostics ----
+ * The receiver computes play position as samplesWritten - DeviceALSA::getDelay(). On this unit
+ * snd_pcm_delay() is quantised to whole ms (multiples of 48 frames) and swings 18 ms under bursty
+ * phone writes. Per-handle EMA smoothing keeps the anchor continuous without cross-talk between
+ * main audio, alt audio, and mic handles. */
+#define MAX_DLY_SLOTS 8
+typedef struct {
+	void *pcm;
+	double ema, last_t;
+	long returned;
+	int init;
+} DlySlot;
 static struct { pthread_mutex_t mu; uint32_t n, mod48; long min, max, last; } AL = {PTHREAD_MUTEX_INITIALIZER, 0, 0, 0, 0, 0};
-static struct { pthread_mutex_t mu; double ema, last_t; long returned; int init; uint32_t n; } DLY = {PTHREAD_MUTEX_INITIALIZER, 0, 0, 0, 0, 0};
+static struct { pthread_mutex_t mu; DlySlot slots[MAX_DLY_SLOTS]; double last_ema; long returned; uint32_t n; } DLY = {PTHREAD_MUTEX_INITIALIZER, {{0}}, 0, 0, 0};
 static struct { pthread_mutex_t mu; uint32_t n; long min, max, last; } AV = {PTHREAD_MUTEX_INITIALIZER, 0, 0, 0, 0};
+
+static DlySlot *dly_slot_for(void *pcm, double now)
+{
+	int free_idx = -1, oldest_idx = 0;
+	double oldest_t = DLY.slots[0].last_t;
+	for (int i = 0; i < MAX_DLY_SLOTS; i++) {
+		if (DLY.slots[i].pcm == pcm) return &DLY.slots[i];
+		if (!DLY.slots[i].pcm && free_idx < 0) free_idx = i;
+		if (DLY.slots[i].last_t < oldest_t) {
+			oldest_t = DLY.slots[i].last_t;
+			oldest_idx = i;
+		}
+	}
+	int idx = free_idx >= 0 ? free_idx : oldest_idx;
+	memset(&DLY.slots[idx], 0, sizeof DLY.slots[idx]);
+	DLY.slots[idx].pcm = pcm;
+	DLY.slots[idx].last_t = now;
+	return &DLY.slots[idx];
+}
+
 EXPORT long snd_pcm_delay(void *pcm, long *delayp)
 {
 	static long (*real)(void *, long *);
@@ -1768,26 +1890,29 @@ EXPORT long snd_pcm_delay(void *pcm, long *delayp)
 	long rc = real(pcm, delayp);
 	if (rc >= 0 && delayp) {
 		long v = *delayp;
-		/* Optional: return a smoothed delay. The position the caller passes to ReadAudio is
-		 * samplesWritten - getDelay(), and snd_pcm_delay() moves in whole milliseconds
-		 * (1008..1872 frames seen, all multiples of 48) because the writes arrive in bursts. Smoothing
-		 * the delay makes that position continuous without inventing a timeline. cpaac.delay ema_ms=N
-		 * turns it on (N = time constant), absent or 0 = return the real value. */
+		int off = 0;
 		long ema_ms = DELAY_DEFAULT_MS;
-		if (conf_get(DELAY_CONF, "ema_ms", &ema_ms) && ema_ms < 0) ema_ms = 0;
-		if (!disabled() && ema_ms > 0) {
+		hot_cfg_get(&off, NULL, NULL, &ema_ms);
+		if (!off && ema_ms > 0) {
 			double now = mono_ms(), alpha;
 			pthread_mutex_lock(&DLY.mu);
-			if (!DLY.init) { DLY.ema = (double)v; DLY.init = 1; alpha = 1.0; }
-			else {
-				double dt = now - DLY.last_t;
-				if (dt < 0 || dt > 5000) dt = 10;
+			DlySlot *s = dly_slot_for(pcm, now);
+			if (!s->init || (now - s->last_t) > 5000.0) {
+				s->ema = (double)v;
+				s->init = 1;
+				alpha = 1.0;
+			} else {
+				double dt = now - s->last_t;
+				if (dt < 0) dt = 10.0;
 				alpha = 1.0 - exp(-dt / (double)ema_ms);
 			}
-			DLY.ema += alpha * ((double)v - DLY.ema);
-			DLY.last_t = now;
-			*delayp = (long)(DLY.ema + 0.5);
-			DLY.returned = *delayp, DLY.n++;
+			s->ema += alpha * ((double)v - s->ema);
+			s->last_t = now;
+			*delayp = (long)(s->ema + 0.5);
+			s->returned = *delayp;
+			DLY.returned = *delayp;
+			DLY.last_ema = s->ema;
+			DLY.n++;
 			pthread_mutex_unlock(&DLY.mu);
 			v = *delayp;
 		}
@@ -1878,7 +2003,7 @@ static void playout_line(const void *s, uint32_t rate, double now)
 	pthread_mutex_unlock(&AV.mu);
 	if (dln) L("alsa delay: n=%u frames min %ld / max %ld / last %ld, multiple of 48: %u/%u", dln, dlmin, dlmax, dllast, dlmod, dln);
 	pthread_mutex_lock(&DLY.mu);
-	long dlyret = DLY.returned; uint32_t dlyn = DLY.n; double dlyema = DLY.ema;
+	long dlyret = DLY.returned; uint32_t dlyn = DLY.n; double dlyema = DLY.last_ema;
 	DLY.n = 0;
 	pthread_mutex_unlock(&DLY.mu);
 	if (P.fm_n || P.fm_resets) {
@@ -1901,21 +2026,12 @@ EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uin
 	static int known = -1;
 	if (!real) real = (ReadFn)next("AirPlayReceiverSessionReadAudio");
 	if (!real) return ERR_PARAM;
-	/* Optional de-jitter: the caller derives the play position from a millisecond-quantised clock, so
-	 * every scheduling jitter of >=1 ms turns into a 48-frame step (+-48/96 frames seen: 2026-12-06).
-	 * With cpaac.smooth max_ms=N, ask for our own monotone position instead, as long as the caller's
-	 * request is within N ms of it; a bigger deviation resyncs to the caller. Off unless configured. */
 	uint32_t used = sample_time;
-	/* Optional exact-frame timeline (cpaac.smooth frames=1): give the receiver a position that advances
-	 * by exactly the frames handed over, so it never steps backwards. The delay is rounded to whole
-	 * frames, so the caller's own value moves by +-1 frame tens of times a second and the AirPlay glitch
-	 * counter counts every one of them. Anchors on the caller's value at start/stream reset, and slews
-	 * +-2 frames per read (about 4 ms/s) when it drifts more than 1200 frames (25 ms), so it cannot run
-	 * away. The legacy max_ms clamp is skipped while this is active. */
-	long fm = FRAMES_DEFAULT;
+	int off = 0;
+	long fm = FRAMES_DEFAULT, sm_ms = SMOOTH_DEFAULT_MS;
+	hot_cfg_get(&off, &fm, &sm_ms, NULL);
 	int fm_active = 0;
-	if (conf_get(SMOOTH_CONF, "frames", &fm) && fm == 0) fm = 0;
-	if (type == 102 && session && P.rate && P.bpf && !disabled() && fm != 0) {
+	if (type == 102 && session && P.rate && P.bpf && !off && fm != 0) {
 		uint32_t nframes = (uint32_t)(len / P.bpf);
 		int32_t dev = (int32_t)(P.exact - sample_time);
 		if (!P.exact_valid || dev > 4800 || dev < -4800) {
@@ -1923,8 +2039,6 @@ EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uin
 			if (P.fm_resets <= 6) L("frames: anchor at %u (dev %+d)", sample_time, dev);
 		} else {
 			used = P.exact;
-			/* the correction has to land on the value that is advanced below (`used`), not on P.exact,
-			 * which is recomputed from it: writing P.exact here was discarded (found 2026-12-06) */
 			if (dev > 1200) { used -= 2; P.fm_slew++; }
 			else if (dev < -1200) { used += 2; P.fm_slew++; }
 			P.fm_n++, P.fm_sum += (double)dev * 1000.0 / P.rate;
@@ -1932,15 +2046,9 @@ EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uin
 		fm_active = 1;
 		P.exact = used + nframes, P.exact_valid = 1;
 	}
-	if (type == 102 && session && P.rate && P.bpf && P.smooth_valid && !disabled() && !fm_active) {
+	if (type == 102 && session && P.rate && P.bpf && P.smooth_valid && !off && !fm_active) {
 		int32_t step = (int32_t)(sample_time - P.asked_prev);
 		uint32_t nframes = (uint32_t)(len / P.bpf);
-		/* Off with max_ms=0; default SMOOTH_DEFAULT_MS. Only in the regime where the caller advances
-		 * by exactly the read length, which is where this was measured working: after a stream reset
-		 * the caller may use 480-frame steps with 912-frame windows, and advancing by `frames` then
-		 * drifts 9 ms per read and resyncs on every callback (2026-12-06: audio destroyed). */
-		long sm_ms = SMOOTH_DEFAULT_MS;
-		if (conf_get(SMOOTH_CONF, "max_ms", &sm_ms) && sm_ms < 0) sm_ms = 0;
 		if (sm_ms > 0 && step > 0 && (uint32_t)step == nframes) {
 			int32_t dev = (int32_t)(sample_time - P.smooth_next);
 			int32_t lim = (int32_t)((double)sm_ms * P.rate / 1000.0);
@@ -1962,13 +2070,12 @@ EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uin
 	if (type != 102 || !session) return st;
 	if (known < 0) {
 		Dl_info di = {0};
-		unsigned long off = dladdr((void *)real, &di) && di.dli_fbase ? (unsigned long)((char *)real - (char *)di.dli_fbase) : 0;
-		int off_flag = disabled();
-		known = off == CPAAC_RA_OFFSET && !off_flag;
-		L("playout check %s (ReadAudio at %s+%#lx)", known ? "on" : off_flag ? "off (switched off)" : "off: not the known libAirPlay",
-		  di.dli_fname ? di.dli_fname : "?", off);
+		unsigned long off_ra = dladdr((void *)real, &di) && di.dli_fbase ? (unsigned long)((char *)real - (char *)di.dli_fbase) : 0;
+		known = (off_ra == CPAAC_RA_OFFSET);
+		L("playout check %s (ReadAudio at %s+%#lx)", known ? "on" : "off: not the known libAirPlay",
+		  di.dli_fname ? di.dli_fname : "?", off_ra);
 	}
-	if (!known) return st;
+	if (!known || off) return st;
 	const void *s = session;
 	uint32_t rate = AT(s, 0x61c), bpf = AT(s, 0x624);
 	if (!rate || !bpf) return st;
@@ -1978,7 +2085,7 @@ EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uin
 	int32_t latency = (int32_t)AT(s, 0x1a10), rtp_ofs = (int32_t)AT(s, 0x394);
 	if (session != P.session) {
 		long extra_ms = 0;
-		if (!disabled() && conf_get(MARGIN_CONF, "extra_ms", &extra_ms) && extra_ms > 0) {
+		if (!off && conf_get(MARGIN_CONF, "extra_ms", &extra_ms) && extra_ms > 0) {
 			uint32_t add = (uint32_t)((double)extra_ms * rate / 1000.0);
 			uint32_t cur = *(volatile const uint32_t *)((const char *)s + 0x1a10);
 			*(volatile uint32_t *)((char *)s + 0x1a10) = cur + add;
@@ -1990,20 +2097,16 @@ EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uin
 		  used, AT(s, 0xc90), frames, rate, latency, (int32_t)AT(s, 0x18f4), rtp_ofs, AT(s, 0x1a24),
 		  AT(s, 0x1a2c), AT(s, 0x1a68));
 		memset(&P, 0, sizeof P);
-		P.session = session, P.latency = latency, P.rtp_ofs = rtp_ofs, P.glitches = AT(s, 0x1a68);
+		P.session = session, P.rate = rate, P.bpf = bpf;
+		P.latency = latency, P.rtp_ofs = rtp_ofs, P.glitches = AT(s, 0x1a68);
 		P.t0 = P.last = now, P.next_sample = sample_time;
 		P.gap_min = 1e9, P.margin_min = INT32_MAX, P.margin_max = INT32_MIN;
 	} else if (latency != P.latency || rtp_ofs != P.rtp_ofs) {
 		L("playout (102): latency %d -> %d samples, rtp offset %d -> %d", P.latency, latency, P.rtp_ofs, rtp_ofs);
 		P.latency = latency, P.rtp_ofs = rtp_ofs;
-		/* A new 102 stream (music after a call/Siri, an app switch) recreates the audio path on the
-		 * SAME session object and puts the latency back to the sender's value: the one-shot override
-		 * from the session start is silently gone for the rest of the session (seen 2026-12-03:
-		 * 49920 -> 48000 at the post-call stream, 876 s). Re-arm when the receiver is back at the
-		 * sender latency; a deliberate different value is left alone. */
 		long extra_ms = 0;
 		int32_t sender = (int32_t)AT(s, 0x18f4);
-		if (!disabled() && sender > 0 && latency == sender && conf_get(MARGIN_CONF, "extra_ms", &extra_ms) && extra_ms > 0) {
+		if (!off && sender > 0 && latency == sender && conf_get(MARGIN_CONF, "extra_ms", &extra_ms) && extra_ms > 0) {
 			uint32_t add = (uint32_t)((double)extra_ms * rate / 1000.0);
 			*(volatile uint32_t *)((char *)s + 0x1a10) = (uint32_t)latency + add;
 			L("playout (102): margin re-armed after the stream reset (+%ld ms), latency %d -> %u", extra_ms, latency, latency + add);
@@ -2016,14 +2119,11 @@ EXPORT int32_t AirPlayReceiverSessionReadAudio(void *session, uint32_t type, uin
 		if (gap > P.gap_max) P.gap_max = gap;
 	}
 	if (used != P.next_sample) {
-		/* One line per discontinuity. It carries what is needed to tell a caller-side skipped
-		 * period (gap of this or the previous read large, host_time also stepping) from a
-		 * framework-side trim (host_time on grid, small delta). */
 		if (P.jumps < 400)
 			L("jump: sample %u -> %u (%+.1f ms), gap %.1f ms (prev %.1f), newest %+d frames, "
 			  "host %+lld, glitch %u, tid %d",
 			  P.next_sample, used, (double)((int64_t)used - (int64_t)P.next_sample) * 1000.0 / rate,
-			  gap * 1000.0, P.prev_gap * 1000.0, (int32_t)(AT(s, 0x1a24) - P.last_newest),
+			  gap, P.prev_gap, (int32_t)(AT(s, 0x1a24) - P.last_newest),
 			  P.have_host ? (long long)(host_time - P.last_host) : 0LL, AT(s, 0x1a68), (int)syscall(SYS_gettid));
 		P.jumps++;
 	}
@@ -2090,9 +2190,15 @@ EXPORT int connect(int fd, const struct sockaddr *addr, socklen_t len)
 	static ConnectFn real;
 	if (!real) real = (ConnectFn)next("connect");
 	if (!real) return -1;
-	if (addr && addr->sa_family == AF_UNIX && len > 2) {
+	if (addr && addr->sa_family == AF_UNIX && len > offsetof(struct sockaddr_un, sun_path)) {
 		const struct sockaddr_un *u = (const struct sockaddr_un *)addr;
-		if (!strcmp(u->sun_path, "/tmp/iAp2Socket")) { g_iap2_fd = fd; L("iap2sock: connect fd=%d", fd); }
+		size_t max_path = len - offsetof(struct sockaddr_un, sun_path);
+		if (max_path > sizeof u->sun_path) max_path = sizeof u->sun_path;
+		if (u->sun_path[0] != '\0' && strnlen(u->sun_path, max_path) == 15 &&
+		    memcmp(u->sun_path, "/tmp/iAp2Socket", 15) == 0) {
+			g_iap2_fd = fd;
+			L("iap2sock: connect fd=%d", fd);
+		}
 	}
 	return real(fd, addr, len);
 }
@@ -2103,7 +2209,14 @@ EXPORT ssize_t send(int fd, const void *buf, size_t n, int flags)
 	if (!real) real = (SendFn)next("send");
 	if (!real) return -1;
 	ssize_t r = real(fd, buf, n, flags);
-	if (fd == g_iap2_fd && buf && n) { if (g_iap2_msgs < 300) hexlog("iap2sock tx", buf, n); g_iap2_msgs++; }
+	if (fd >= 0 && fd == g_iap2_fd) {
+		if (r < 0 && (errno == EBADF || errno == ENOTSOCK || errno == EPIPE || errno == ECONNRESET)) {
+			g_iap2_fd = -1;
+		} else if (buf && n) {
+			if (g_iap2_msgs < CPAAC_IAP2_LOG_MAX) hexlog("iap2sock tx", buf, n);
+			g_iap2_msgs++;
+		}
+	}
 	return r;
 }
 typedef ssize_t (*RecvFn)(int, void *, size_t, int);
@@ -2113,10 +2226,18 @@ EXPORT ssize_t recv(int fd, void *buf, size_t n, int flags)
 	if (!real) real = (RecvFn)next("recv");
 	if (!real) return -1;
 	ssize_t r = real(fd, buf, n, flags);
-	if (fd == g_iap2_fd && r > 0) { if (g_iap2_msgs < 300) hexlog("iap2sock rx", buf, (size_t)r); g_iap2_msgs++; }
+	if (fd >= 0 && fd == g_iap2_fd) {
+		if (r == 0 || (r < 0 && (errno == EBADF || errno == ENOTSOCK || errno == ECONNRESET))) {
+			g_iap2_fd = -1;
+		} else if (r > 0) {
+			if (g_iap2_msgs < CPAAC_IAP2_LOG_MAX) hexlog("iap2sock rx", buf, (size_t)r);
+			g_iap2_msgs++;
+		}
+	}
 	return r;
 }
-/* ALSA (libasound, loaded by GStreamer): media output health */
+#if CPAAC_ALSA_WRITE_HOOKS
+/* Optional ALSA write/hw_params diagnostic hooks (off by default: -DCPAAC_ALSA_WRITE_HOOKS=1). */
 typedef long alsa_sframes_t;
 typedef unsigned long alsa_uframes_t;
 typedef struct _snd_pcm snd_pcm_t;
@@ -2200,6 +2321,7 @@ EXPORT int snd_pcm_hw_params_set_rate_resample(snd_pcm_t *pcm, void *params, uns
 	L("alsa: set_rate_resample %u -> %u (r %d)%s", want, val, r, val != want ? " [override]" : "");
 	return r;
 }
+#endif /* CPAAC_ALSA_WRITE_HOOKS */
 
 __attribute__((constructor)) static void hello(void)
 {
