@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🚗 IONIQ 6 — Native Wireless CarPlay
+# IONIQ 6 — Native Wireless CarPlay
 
 **Dongle-free wireless Apple CarPlay for rooted Hyundai/Kia Linux Gen5W_L head units**
 
@@ -12,7 +12,7 @@
 
 *No external CarPlay box. No firmware flashing. Starts automatically at every boot using the car's own stock AirPlay receiver.*
 
-[Quick Start](#-quick-start) · [How It Works](#-how-it-works) · [Status](#-feature-status) · [USB Controls](#-usb-control-markers) · [Docs](#-documentation)
+[Quick Start](#quick-start) · [How It Works](#how-it-works) · [Status](#feature-status) · [USB Controls](#usb-control-markers) · [Docs](#documentation)
 
 </div>
 
@@ -25,7 +25,7 @@
 
 ---
 
-## ✨ Highlights
+## Highlights
 
 - **Zero external hardware** — unlocks wireless CarPlay directly on the stock `AppProjection` receiver.
 - **Starts at boot** — `om-iap2-boot.service` binds the shim and patches `vbtd` before `AppProjection` launches.
@@ -36,24 +36,24 @@
 
 ---
 
-## 📊 Feature Status
+## Feature Status
 
 | Feature | State | Details |
 |---|:---:|---|
-| Wireless CarPlay at boot | ✅ | Automatic via `om-iap2-boot.service` + autostart |
-| BT iAP2 pairing & 5 GHz AP | ✅ | Patched `vbtd` + `iap2bt` (`IONIQ6-CarPlay`, ch149) |
-| Media audio (AAC-LC 102) | ✅ | Exact-frame timeline (`frames=1`) + EMA delay (`ema_ms=500`) |
-| Cluster + HUD turn-by-turn | ✅ | Verified with **Apple Maps** and **Google Maps** |
-| Display scale / DPI | ✅ | Matches wired CarPlay |
-| Offline USB install & rollback | ✅ | Fail-closed `preflight.sh` + `SHA256SUMS` verification |
-| Siri & phone calls | 🟡 | Opus 16/24 kHz + ECNR implemented; needs full re-verification |
-| Ringtone / alerts in PCM | 🟡 | Opt-in flag (`iap2_alertpcm`) ready |
-| Waze cluster/HUD TBT | ⬜ | Waze does not emit iAP2 route guidance |
-| Cluster Now Playing metadata | ⬜ | Needs OEM `iAP2Service`/CAN bridge |
-| CarPlay video on cluster | ❌ | Hardware limit: single `HDMI-A-1` output |
+| Wireless CarPlay at boot | **Working** | Automatic via `om-iap2-boot.service` + autostart |
+| BT iAP2 pairing & 5 GHz AP | **Working** | Patched `vbtd` + `iap2bt` (`IONIQ6-CarPlay`, ch149) |
+| Media audio (AAC-LC 102) | **Fixed** | Exact-frame timeline (`frames=1`) + EMA delay (`ema_ms=500`) |
+| Cluster + HUD turn-by-turn | **Working** | Verified with **Apple Maps** and **Google Maps** |
+| Display scale / DPI | **Fixed** | Matches wired CarPlay |
+| Offline USB install & rollback | **Working** | Fail-closed `preflight.sh` + `SHA256SUMS` verification |
+| Siri & phone calls | **Partial** | Opus 16/24 kHz + ECNR implemented; needs full re-verification |
+| Ringtone / alerts in PCM | **Partial** | Opt-in flag (`iap2_alertpcm`) ready |
+| Waze cluster/HUD TBT | **Open** | Waze does not emit iAP2 route guidance |
+| Cluster Now Playing metadata | **Open** | Needs OEM `iAP2Service`/CAN bridge |
+| CarPlay video on cluster | **Not possible** | Hardware limit: single `HDMI-A-1` output |
 
 <details>
-<summary><strong>🗺️ Roadmap (separate TODO tracks)</strong></summary>
+<summary><strong>Roadmap (separate TODO tracks)</strong></summary>
 
 - **Vehicle CAN / D-Bus Mapping Toolkit** — [docs/TODO-VEHICLE-MAPPING.md](docs/TODO-VEHICLE-MAPPING.md) *(shared foundation for EV routing, cluster metadata, and climate)*
 - **EV Routing in Apple Maps** — [docs/TODO-EV-ROUTING.md](docs/TODO-EV-ROUTING.md) *(live SOC, range, and charging stops via iAP2)*
@@ -63,15 +63,15 @@
 
 ---
 
-## 🏗️ How It Works
+## How It Works
 
 ```mermaid
 flowchart LR
-  subgraph Phone["📱 iPhone"]
+  subgraph Phone["iPhone"]
     ios["iOS CarPlay"]
   end
 
-  subgraph HU["🚗 Head Unit (Linux Gen5W_L)"]
+  subgraph HU["Head Unit (Linux Gen5W_L)"]
     vbtd["patched vbtd<br/>(/tmp/vbtd)"]
     iap2bt["iap2bt (LIVI)<br/>iAP2 + MFi + HUD"]
     wlan["wlan0 · 5 GHz AP<br/>IONIQ6-CarPlay"]
@@ -93,7 +93,7 @@ flowchart LR
 
 ---
 
-## 🚀 Quick Start
+## Quick Start
 
 ### 1. Build on macOS
 
@@ -133,7 +133,7 @@ scripts/make-release.sh
 
 ---
 
-## 🎛️ USB Control Markers
+## USB Control Markers
 
 Compiled defaults need **zero configuration files** (`frames=1`, `ema_ms=500`). Heavy diagnostics and UDP sniffing are **off by default** to minimize eMMC flash wear on `/rw_data`.
 
@@ -157,7 +157,7 @@ See [usb-control/README.md](usb-control/README.md) for full details.
 
 ---
 
-## 📁 Repository Map
+## Repository Map
 
 | Path | Role |
 |---|---|
@@ -172,7 +172,7 @@ See [usb-control/README.md](usb-control/README.md) for full details.
 
 ---
 
-## 📚 Documentation
+## Documentation
 
 - **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — Data path, boot sequence, and OEM integration
 - **[docs/INSTALL.md](docs/INSTALL.md)** & **[docs/REPRODUCE.md](docs/REPRODUCE.md)** — Step-by-step build and USB activation
@@ -183,7 +183,7 @@ See [usb-control/README.md](usb-control/README.md) for full details.
 
 ---
 
-## 🔧 Target Hardware & Credits
+## Target Hardware & Credits
 
 <details>
 <summary><strong>Hardware specs</strong></summary>
