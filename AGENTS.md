@@ -89,6 +89,7 @@ A preflight refusal means the unit's stock files differ: build/port per unit (`c
     overwriting binaries. Optional UI/rootfs reverse-engineering probes live in `usb-control/probes.sh`.
 - **Host build (`build/iap2-bridge/`):** `build_cpaac_zig.sh` and `mkpatch_mac.py` resolve Homebrew
   LLVM automatically (preferring it over Apple `/usr/bin/clang`) and do not depend on `/usr/bin/make`.
-- **Verification state:** The 2026-12-08 refactor is locally build-verified (Zig glibc 2.25 shim,
-  bundle, release `SHA256SUMS`, `preflight.sh`, `sh -n`/`bash -n`) and **pending car verification**
-  on the next stick deploy.
+- **Verification state:** The 2026-12-08/09 refactor (including removing the empty 0-byte
+  `display.conf` from `scripts/make-release.sh`, which caused exFAT `Input/output error` on
+  kernel 4.1 `sha256sum`) is locally build-verified and **car-verified** (deploy, `SHA256SUMS`,
+  reboot, wireless CarPlay session on 2026-12-09).

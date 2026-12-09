@@ -7,8 +7,7 @@ autostart, using only this repository plus the external inputs listed below. The
 Status: the reference car (IONIQ 6, `CE_E.EUR.S5W_L.001.001.260128`) runs wireless CarPlay at
 boot with zero-glitch media audio ([docs/fixAudio.md](fixAudio.md)), Siri/phone calls, Apple Maps
 and Google Maps cluster+HUD turn-by-turn (`hud_tty`), and native wired-equivalent display scale.
-Open items: Waze cluster TBT and wireless cluster Now Playing metadata. Note: the 2026-12-08/09
-refactor commits are locally build-verified and pending car verification.
+Open items: Waze cluster TBT and wireless cluster Now Playing metadata.
 
 ## Requirements
 
