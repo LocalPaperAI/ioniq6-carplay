@@ -49,7 +49,7 @@
 | Siri & phone calls | **Working** | Opus 16/24 kHz + echo cancelling (ECNR) |
 | Ringtone / alerts in PCM | **Partial** | Opt-in flag (`iap2_alertpcm`) ready |
 | Waze cluster/HUD TBT | **Open** | Waze does not emit iAP2 route guidance |
-| Cluster Now Playing metadata | **Open** | Needs OEM `iAP2Service`/CAN bridge |
+| Now Playing metadata & album art (HU + cluster) | **Working** | Bridged via `iap2bt` -> `/run/iap2bt/cpnp.down` -> `libcpaac.so` `/tmp/iAp2Socket` proxy (car-verified) |
 | CarPlay video on cluster | **Not possible** | Hardware limit: single `HDMI-A-1` output |
 
 <details>

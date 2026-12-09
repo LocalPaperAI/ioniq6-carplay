@@ -92,4 +92,8 @@ A preflight refusal means the unit's stock files differ: build/port per unit (`c
 - **Verification state:** The 2026-12-08/09 refactor (including removing the empty 0-byte
   `display.conf` from `scripts/make-release.sh`, which caused exFAT `Input/output error` on
   kernel 4.1 `sha256sum`) is locally build-verified and **car-verified** (deploy, `SHA256SUMS`,
-  reboot, wireless CarPlay session on 2026-12-09).
+  reboot, wireless CarPlay session on 2026-12-09). The **wireless NowPlaying + Artwork bridge**
+  (`src/nowplaying.rs`, `vendor/cpaac.c` `/tmp/iAp2Socket` proxy, `templates/iap2_bridge.sh.in`
+  `/run/iap2bt/cpnp.down`) is locally build-verified, live-VM verified (0 Smack denials,
+  `setNowplayingInfo`, cluster CAN-TP, `/app/data/AppProjection/CP-AlbumArt/artwork_0.jpg`),
+  and **car-verified** on 2026-12-09.

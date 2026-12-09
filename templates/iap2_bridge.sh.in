@@ -138,7 +138,21 @@ make_fifo(){
   chsmack -a '*' "$R" "$R/rx" "$R/tx" "$R/state" 2>/dev/null
   [ -p "$R/rx" ] && [ -p "$R/tx" ] && L "FIFOs $R/rx + $R/tx ready" || L "FIFO creation FAILED"
   # iAP2 inside the CarPlay session (libcpaac.so <-> iap2bt, src/tunnel.rs); stick iap2_notunnel = off
-  rm -f "$R/cptun.up" "$R/cptun.down"
+  rm -f "$R/cptun.up" "$R/cptun.down" "$R/cpnp.down"
+  # Wireless NowPlaying + Artwork bridge (iap2bt -> libcpaac.so /tmp/iAp2Socket proxy)
+  np_off=0
+  for m in $(usb_mounts); do [ -f "$m/iap2_nonp" ] && np_off=1; done
+  if [ "$np_off" -eq 0 ]; then
+    mkfifo "$R/cpnp.down" 2>/dev/null || mknod "$R/cpnp.down" p 2>/dev/null
+    chmod 666 "$R/cpnp.down"; chsmack -a '*' "$R/cpnp.down" 2>/dev/null
+    [ -p "$R/cpnp.down" ] && L "NowPlaying bridge FIFO $R/cpnp.down ready" || L "NowPlaying FIFO creation FAILED"
+    if [ ! -d /app/data/AppProjection/CP-AlbumArt ]; then
+      mkdir -p /app/data/AppProjection/CP-AlbumArt 2>/dev/null
+      chsmack -a 'App::projection' /app/data/AppProjection /app/data/AppProjection/CP-AlbumArt 2>/dev/null || true
+    fi
+  else
+    L "NowPlaying bridge: off (iap2_nonp)"
+  fi
   for m in $(usb_mounts); do [ -f "$m/iap2_notunnel" ] && { L "iAP2 tunnel: off ($m/iap2_notunnel)"; return 0; }; done
   for f in cptun.up cptun.down; do mkfifo "$R/$f" 2>/dev/null || mknod "$R/$f" p 2>/dev/null; done
   chmod 666 "$R/cptun.up" "$R/cptun.down"; chsmack -a '*' "$R/cptun.up" "$R/cptun.down" 2>/dev/null

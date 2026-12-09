@@ -19,6 +19,7 @@ mod fifo;
 mod hud;
 mod mdns;
 mod mfi;
+mod nowplaying;
 mod receiver;
 mod sniff;
 mod tunnel;
@@ -552,13 +553,23 @@ async fn run(c: conf::Conf) {
     };
     log!("iAP2 link: max_packet_len={} retransmit={} ms x {}", link.max_packet_len,
          link.retransmit_timeout_ms, link.max_retransmits);
+    let np_path = std::path::Path::new(&c.tunnel_down)
+        .parent()
+        .map(|p| p.join("cpnp.down").to_string_lossy().into_owned())
+        .unwrap_or_else(|| "/run/iap2bt/cpnp.down".to_string());
+    let np = nowplaying::Bridge::open(&np_path);
     let start = |why: &str, cp: &CpConfig, sid: u64, gated: bool| -> Sess {
         log!("starting iAP2 session #{sid} ({why}){}", if gated { " - gated until the phone's detect marker" } else { "" });
         state(if gated { "session_resync" } else { "session_start" });
         let (ours, theirs) = tokio::io::duplex(1 << 16);
         let (rd, wr) = tokio::io::split(ours);
         let (channel, mut art_rx) = spawn_link_stream(theirs, link.clone(), false);
-        tokio::spawn(async move { while art_rx.recv().await.is_some() {} });
+        let np_art = np.clone();
+        tokio::spawn(async move {
+            while let Some(data) = art_rx.recv().await {
+                np_art.on_artwork(data);
+            }
+        });
         tokio::spawn(tx_pump(rd, chan_rx.clone(), c.tx_fifo.clone()));
         let (auth, id, cp, ev_tx, end_tx, vfeed) =
             (auth.clone(), id.clone(), cp.clone(), ev_tx.clone(), end_tx.clone(), feed(c.ev));
@@ -718,6 +729,7 @@ async fn run(c: conf::Conf) {
                     BringupEvent::Incoming { msg_id, frame } => {
                         log!("iAP2 <- 0x{msg_id:04X} ({} bytes)", frame.len());
                         hud.on_frame(frame);
+                        np.on_frame(*msg_id, frame);
                     }
                     other => log!("BRINGUP: {other:?}"),
                 }
@@ -755,7 +767,12 @@ async fn run(c: conf::Conf) {
                     let (ours, theirs) = tokio::io::duplex(1 << 16);
                     let (mut rd, wr) = tokio::io::split(ours);
                     let (channel, mut art_rx) = spawn_link_stream(theirs, tun_link.clone(), true);
-                    tokio::spawn(async move { while art_rx.recv().await.is_some() {} });
+                    let np_art = np.clone();
+                    tokio::spawn(async move {
+                        while let Some(data) = art_rx.recv().await {
+                            np_art.on_artwork(data);
+                        }
+                    });
                     tokio::spawn(async move {
                         let mut buf = vec![0u8; 65536];
                         while let Ok(n) = rd.read(&mut buf).await {
@@ -794,6 +811,7 @@ async fn run(c: conf::Conf) {
                     BringupEvent::Incoming { msg_id, frame } => {
                         log!("tunnel iAP2 <- 0x{msg_id:04X} ({} bytes)", frame.len());
                         hud.on_frame(frame);
+                        np.on_frame(*msg_id, frame);
                     }
                     other => log!("tunnel BRINGUP: {other:?}"),
                 }

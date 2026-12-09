@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-09 (NowPlaying + Artwork bridge — car-verified)
+
+- **Wireless NowPlaying & Album Artwork (`iap2bt` + `vendor/cpaac.c` + `templates/iap2_bridge.sh.in`):**
+  - Added `third_party/ioniq5-mods/iap2-bridge/src/nowplaying.rs` to decode iAP2 `NowPlayingUpdate` (`0x5001`) and album artwork (`art_rx`) into OEM `libiAP2AppFramework-2.0.so` `/tmp/iAp2Socket` transactions (`0x55FB` NowPlayingUpdate + `0x5687` FileTransferUpdate artwork) over `/run/iap2bt/cpnp.down`.
+  - Added a transparent `/tmp/iAp2Socket` `socketpair` proxy in `vendor/cpaac.c` that preserves stock wired `iAP2Service-2.0` traffic, captures `AppProjection`'s `app_handle` from `0x2AFD`, and injects wireless NowPlaying/Artwork frames with the live `app_handle`.
+  - Updated `templates/iap2_bridge.sh.in` to create `/run/iap2bt/cpnp.down` (`chsmack -a '*'`, opt-out via `iap2_nonp`) and ensure `/app/data/AppProjection/CP-AlbumArt` exists with `App::projection` Smack label.
+  - Verified end-to-end in the live Gen5W_L `260128` QEMU VM (`setNowplayingInfo`, cluster CAN-TP, `/app/data/AppProjection/CP-AlbumArt/artwork_0.jpg`, **0 Smack denials**) and **car-verified** on 2026-12-09.
+
 ## 2026-12-08
 
 - **Shim (`vendor/cpaac.c`) hardening & bug fixes:**
