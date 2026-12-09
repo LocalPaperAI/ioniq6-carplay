@@ -2,6 +2,9 @@
 
 ## 2026-12-09 (NowPlaying + Artwork bridge — car-verified)
 
+- **Preflight & Wi-Fi probe (`scripts/preflight.sh`, `scripts/probe-wifi.sh`, `usb-control/payload.sh`):**
+  - Fixed `preflight.sh` falsely rejecting supported Gen5W_L units without `owner-access.service` loaded: Gen5W_L's Broadcom Wi-Fi chip (`14e4:43ef`) is PCIe (`class 0x028000`) and `bcmdhd` is blacklisted from autoload until `iap2_bridge.sh`'s `load_wifi()` loads it. `preflight.sh` now checks `wlan0`, Broadcom PCIe (`0x14e4:0x0280*`), and Broadcom SDIO (`0x02d0`).
+  - Added read-only `scripts/probe-wifi.sh` (and USB marker `probe-wifi`) to inspect all network/PCIe/SDIO/USB/driver state into `WIFI-PROBE.log`.
 - **Wireless NowPlaying & Album Artwork (`iap2bt` + `vendor/cpaac.c` + `templates/iap2_bridge.sh.in`):**
   - Added `third_party/ioniq5-mods/iap2-bridge/src/nowplaying.rs` to decode iAP2 `NowPlayingUpdate` (`0x5001`) and album artwork (`art_rx`) into OEM `libiAP2AppFramework-2.0.so` `/tmp/iAp2Socket` transactions (`0x55FB` NowPlayingUpdate + `0x5687` FileTransferUpdate artwork) over `/run/iap2bt/cpnp.down`.
   - Added a transparent `/tmp/iAp2Socket` `socketpair` proxy in `vendor/cpaac.c` that preserves stock wired `iAP2Service-2.0` traffic, captures `AppProjection`'s `app_handle` from `0x2AFD`, and injects wireless NowPlaying/Artwork frames with the live `app_handle`.

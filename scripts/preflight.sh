@@ -46,15 +46,28 @@ fi
 
 if [ "$SKIP_WIFI" = "0" ]; then
 	wifi=0
-	[ -e "$ROOT/sys/class/net/wlan0" ] && wifi=1
+	wifi_src=""
+	if [ -e "$ROOT/sys/class/net/wlan0" ]; then
+		wifi=1; wifi_src="wlan0"
+	fi
+	if [ "$wifi" = "0" ] && [ -d "$ROOT/sys/bus/pci/devices" ]; then
+		for d in "$ROOT"/sys/bus/pci/devices/*; do
+			[ -r "$d/vendor" ] && [ -r "$d/class" ] || continue
+			v=$(cat "$d/vendor" 2>/dev/null)
+			c=$(cat "$d/class" 2>/dev/null)
+			case "$v:$c" in
+				0x14e4:0x0280*) wifi=1; wifi_src="PCIe Broadcom $(cat "$d/device" 2>/dev/null) (driver not yet loaded)" ;;
+			esac
+		done
+	fi
 	if [ "$wifi" = "0" ] && [ -d "$ROOT/sys/bus/sdio/devices" ]; then
 		for d in "$ROOT"/sys/bus/sdio/devices/*; do
 			[ -r "$d/vendor" ] || continue
-			[ "$(cat "$d/vendor" 2>/dev/null)" = "0x02d0" ] && wifi=1
+			[ "$(cat "$d/vendor" 2>/dev/null)" = "0x02d0" ] && { wifi=1; wifi_src="SDIO Broadcom"; }
 		done
 	fi
-	[ "$wifi" = "1" ] || fail "no Wi-Fi radio (wlan0 absent, no Broadcom SDIO device) - wireless CarPlay is impossible on this unit"
-	say "wifi: Broadcom radio present"
+	[ "$wifi" = "1" ] || fail "no Wi-Fi radio (wlan0 absent, no Broadcom PCIe/SDIO device) - wireless CarPlay is impossible on this unit"
+	say "wifi: Broadcom radio present ($wifi_src)"
 else
 	say "wifi: skipped (SKIP_WIFI=1)"
 fi

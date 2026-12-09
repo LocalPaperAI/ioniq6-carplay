@@ -15,6 +15,7 @@
 #   sniff-on/off   enable/disable 15-min UDP pcap capture at boot (off by default)
 #   frames-on/off  live exact-frame playout timeline toggle (default: on)
 #   delay-on/off   live snd_pcm_delay EMA smoothing toggle (default: 500 ms)
+#   probe-wifi     read-only Wi-Fi hardware/bus/driver probe -> WIFI-PROBE.log (no reboot)
 #   reboot         reboot the head unit cleanly (no pinhole)
 
 usb_root=$1
@@ -49,6 +50,18 @@ log "=== control start usb_root=[$usb_root] bb=[$BB]"
 
 # Optional read-only reverse-engineering probes (only if placed on the stick).
 [ -f "$usb_root/probes.sh" ] && . "$usb_root/probes.sh"
+
+# ---- Read-only Wi-Fi hardware probe (no reboot) --------------------------------------------
+if [ -f "$usb_root/probe-wifi" ]; then
+	if [ -f "$usb_root/scripts/probe-wifi.sh" ]; then
+		sh "$usb_root/scripts/probe-wifi.sh" "$usb_root"
+		log "probe-wifi done -> WIFI-PROBE.log (no reboot)"
+	else
+		log "probe-wifi: missing scripts/probe-wifi.sh on the stick"
+	fi
+	mv "$usb_root/probe-wifi" "$usb_root/probe-wifi.done" 2>/dev/null
+	exit 0
+fi
 
 # ---- HUD demo & cluster D-Bus capture (no reboot) ------------------------------------------
 if [ -f "$usb_root/hud-demo" ]; then

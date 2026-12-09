@@ -21,7 +21,7 @@ ALL_MARKERS=(
 	smooth-off smooth-max3 smooth-max6 smooth-max15 clear-smooth
 	margin-on margin-off rt-on rt-off
 	set-display clear-display finalize reboot reboot-hu
-	hud-demo capture-cluster pull-libs
+	hud-demo capture-cluster pull-libs probe-wifi
 )
 
 clear_markers() {
