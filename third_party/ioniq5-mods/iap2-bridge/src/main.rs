@@ -607,7 +607,7 @@ async fn run(c: conf::Conf) {
     }
     let mut tun: Option<WriteHalf<DuplexStream>> = None;
     let mut tun_n = 0u64;
-    let mut hud = hud::Hud::new(&c.hud_tty);
+    let mut hud = hud::Hud::new_for_car(&c.hud_tty, &c.hud_profile, &c.name);
     hud.own = c.hud_own.clone();
     let mut hud_tick = tokio::time::interval(Duration::from_millis(200));
 
@@ -944,7 +944,7 @@ async fn main() {
         "run" => run(c).await,
         "mfi-test" => drop(open_mfi(&c)),
         "hud-demo" => {
-            let mut hud = hud::Hud::new(&c.hud_tty);
+            let mut hud = hud::Hud::new_for_car(&c.hud_tty, &c.hud_profile, &c.name);
             hud.own = c.hud_own.clone();
             for (ms, frame) in hud::demo_route() {
                 tokio::time::sleep(Duration::from_millis(ms)).await;

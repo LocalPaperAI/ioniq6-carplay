@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-10 (Hyundai Inster / 2D Classic cluster TBT & AP SSID auto-detect)
+
+- **Multi-cluster TBT profile (`src/hud.rs`, `src/conf.rs`, `src/main.rs`):**
+  - Added `hud_profile` (`auto` default, or explicit `2d` / `3gen`) with automatic detection of 2D/Classic clusters (Hyundai Inster: `VBTConfig.json` name, `CANService ... 4`, or `-vv:85`) vs 3rd-gen E-GMP clusters (IONIQ 5/6, EV6).
+  - Implemented the road-verified 2D/Inster CAN layout (matching `cohaolain/ndg`): `0x115` (`HU_CLU_PE_02`, big-endian distances), `0x123` (`HU_CLU_PE_07`, approach bar with `FF FF FF` no-lane-distance idle), `0x1E7` (`HU_CLU_PE_13`, big-endian destination/ETA), and ISO-TP `0x49B` (UTF-16LE street/destination text), never touching `0x4E8` on 2D units.
+- **Per-model AP SSID (`templates/iap2_bridge.sh.in`):**
+  - Auto-selects `Inster-CarPlay` (and migrates cached `boot.conf` / `boot-ap.conf`) when `VBTConfig.json` reports an Inster head unit, while keeping `IONIQ6-CarPlay` unchanged on IONIQ 6.
+
 ## 2026-12-09 (NowPlaying + Artwork bridge — car-verified)
 
 - **Preflight & Wi-Fi probe (`scripts/preflight.sh`, `scripts/probe-wifi.sh`, `usb-control/payload.sh`):**

@@ -32,6 +32,9 @@ elif [ -f /tmp/vbtd ]; then
 fi
 FW=/app/lib/libCarPlayAppFramework.so; CPAACLOG=$R/cpaac.log   # A=$(dirname $CPAAC_REAL), set below
 SSID=Ioniq5-CarPlay; PSK=change-me-carplay
+# Auto-name the AP SSID on Hyundai Inster (VBTConfig.json Default Device Name = "Inster")
+_vbt_name=$(tr -d '\r\n' < /app/data/vbt/VBTConfig.json 2>/dev/null | sed -n 's/.*"Default Device Name"[^"]*"\([^"]*\)".*/\1/p')
+case "$_vbt_name" in *[Ii]nster*) SSID=Inster-CarPlay ;; esac
 PATH=/usr/sbin:/sbin:/usr/bin:/bin:$PATH; export PATH
 mkdir -p "$OM" "$B" 2>/dev/null
 
@@ -401,6 +404,7 @@ ap_creds(){
   fi
   [ -n "$AP_PSK" ] || { AP_PSK=ChangeMe-OwnerPSK; AP_SRC="GUESS (owner default) - put psk=... in iap2_ap.txt on the stick if wrong"; }
   [ -n "$AP_SSID" ] || AP_SSID=IONIQ5-OWNER
+  case "$_vbt_name:$AP_SSID" in *[Ii]nster*:IONIQ*-CarPlay|*[Ii]nster*:Ioniq*-CarPlay) AP_SSID=Inster-CarPlay ;; esac
   L "AP credentials: ssid='$AP_SSID' passphrase ${#AP_PSK} chars '$(echo "$AP_PSK" | cut -c1-2)...' from $AP_SRC"
 }
 
@@ -997,6 +1001,13 @@ connect_early=30"
     patch_vbtd && restart_vbtd
   fi
   PORTS=7000; BR=""
+  case "$_vbt_name" in
+    *[Ii]nster*)
+      for _cf in "$BOOTC" "$BOOTAP"; do
+        [ -s "$_cf" ] && sed -i 's/IONIQ6-CarPlay/Inster-CarPlay/g; s/Ioniq5-CarPlay/Inster-CarPlay/g' "$_cf" 2>/dev/null
+      done
+      ;;
+  esac
   if [ -s "$BOOTC" ]; then
     cp "$BOOTC" "$CONF"; chmod 600 "$CONF"
     # the phone connects Bluetooth but does not open iAP2 itself (cold start 2026-11-28): one

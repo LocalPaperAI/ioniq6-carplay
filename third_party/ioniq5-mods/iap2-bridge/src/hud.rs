@@ -39,7 +39,76 @@ const REFRESH: Duration = Duration::from_secs(1);
 /// "no guidance" (`08 00 00 <heading>`) on every heading change (31 times in 3 min, car 2026-11-29),
 /// which blanks the cluster/HUD until our next copy
 const REFRESH_FAST: Duration = Duration::from_millis(200);
-const FAST_IDS: [u16; 2] = [0x4CC, 0x4E8];
+const FAST_IDS_3GEN: [u16; 2] = [0x4CC, 0x4E8];
+const FAST_IDS_2D: [u16; 2] = [0x115, 0x1E7];
+
+/// Cluster CAN profile:
+/// - `Gen3`: 3rd-gen / E-GMP (IONIQ 5/6, EV6): 0x4CC, 0x63E, 0x640, 0x4E8, TP 0x6E7, TP 0x680/0x681 (LE)
+/// - `Classic2D`: classic 2D cluster (Hyundai Inster): 0x115, 0x123, 0x1E7, TP 0x49B (BE distances; never touches 0x4E8)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Profile {
+    Gen3,
+    Classic2D,
+}
+
+impl Profile {
+    pub fn name(self) -> &'static str {
+        match self {
+            Profile::Gen3 => "3gen",
+            Profile::Classic2D => "2d",
+        }
+    }
+
+    fn fast_ids(self) -> [u16; 2] {
+        match self {
+            Profile::Gen3 => FAST_IDS_3GEN,
+            Profile::Classic2D => FAST_IDS_2D,
+        }
+    }
+
+    fn tp_text_id(self) -> u16 {
+        match self {
+            Profile::Gen3 => 0x6E7,
+            Profile::Classic2D => 0x49B,
+        }
+    }
+}
+
+/// Auto-detect cluster profile from explicit config, VBTConfig vehicle name, or live /proc cmdlines.
+pub fn detect_profile(setting: &str, car_name: &str) -> (Profile, &'static str) {
+    match setting.trim().to_ascii_lowercase().as_str() {
+        "2d" | "classic" | "inster" | "pe02" => return (Profile::Classic2D, "config"),
+        "3gen" | "egmp" | "ioniq5" | "ioniq6" => return (Profile::Gen3, "config"),
+        _ => {}
+    }
+    if car_name.to_ascii_lowercase().contains("inster") {
+        return (Profile::Classic2D, "auto: VBTConfig name");
+    }
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for e in entries.flatten() {
+            let fname = e.file_name();
+            if !fname.to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let Ok(raw) = std::fs::read(e.path().join("cmdline")) else { continue };
+            let args: Vec<&str> = raw
+                .split(|&b| b == 0)
+                .filter_map(|s| std::str::from_utf8(s).ok())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let Some(exe) = args.first() else { continue };
+            if exe.ends_with("/CANService") && args.last().copied() == Some("4") {
+                return (Profile::Classic2D, "auto: CANService CAN_TYPE=4");
+            }
+            if (exe.ends_with("/AppNavi") || exe.ends_with("/AppProjection") || exe.ends_with("/AppHomeScreen"))
+                && args.iter().any(|&a| a == "-vv:85")
+            {
+                return (Profile::Classic2D, "auto: -vv:85");
+            }
+        }
+    }
+    (Profile::Gen3, "auto: default 3gen")
+}
 const STALE: Duration = Duration::from_secs(30); // no guidance update for this long: blank
 const ARRIVED_HOLD: Duration = Duration::from_secs(10);
 const FRAME_GAP: Duration = Duration::from_millis(3);
@@ -98,6 +167,12 @@ pub fn text_street(s: &str) -> Vec<u8> {
 pub fn text_destination(s: &str) -> Vec<u8> {
     let mut m = vec![0xF4, 0x00];
     m.extend(utf16(s, 60));
+    m
+}
+pub fn text_destination_2d(s: &str) -> Vec<u8> {
+    let mut m = vec![0xF4, 0x00];
+    m.extend(utf16(s, 36));
+    m.extend([0, 0]);
     m
 }
 pub fn text_list(codes: &[u8], street: &str) -> Vec<u8> {
@@ -229,9 +304,18 @@ fn le(v: u32) -> [u8; 2] {
     (v.min(0xFFFE) as u16).to_le_bytes()
 }
 
+fn be(v: u32) -> [u8; 2] {
+    (v.min(0xFFFE) as u16).to_be_bytes()
+}
+
 /// The approach bar: 90 at 400 m down to 10, as the built-in nav draws it; 0 farther out.
 fn bar(dist: u32) -> u8 {
     if dist > NEAR_M { 0 } else { (dist.div_ceil(40) * 10).clamp(10, 90) as u8 }
+}
+
+/// 2D/Inster approach bar on 0x123 byte 7: ceil(m * 100 / 400) when near, 0 when far.
+fn bar_2d(dist: u32) -> u8 {
+    if dist > NEAR_M { 0 } else if dist == 0 { 1 } else { (dist * 100).div_ceil(NEAR_M).clamp(1, 100) as u8 }
 }
 
 #[derive(Default, Clone, PartialEq, Debug)]
@@ -260,6 +344,7 @@ struct Route {
 
 pub struct Hud {
     out: Option<mpsc::Sender<Vec<Out>>>,
+    pub profile: Profile,
     route: Route,
     tz_min: i32,
     last_rx: Option<Instant>,
@@ -282,16 +367,32 @@ fn system_utc() -> u64 {
 
 impl Hud {
     /// `tty` empty: guidance is decoded and logged, nothing is written.
+    #[allow(dead_code)]
     pub fn new(tty: &str) -> Hud {
+        Self::new_with_profile(tty, Profile::Gen3, "default")
+    }
+
+    pub fn new_for_car(tty: &str, profile_setting: &str, car_name: &str) -> Hud {
+        let (profile, why) = detect_profile(profile_setting, car_name);
+        Self::new_with_profile(tty, profile, why)
+    }
+
+    pub fn new_with_profile(tty: &str, profile: Profile, why: &str) -> Hud {
         let out = (!tty.is_empty()).then(|| {
             let (tx, rx) = mpsc::channel::<Vec<Out>>();
             let path = tty.to_string();
             std::thread::spawn(move || writer(&path, rx));
             tx
         });
-        log!("hud: CarPlay directions on the cluster/HUD {}", if tty.is_empty() { "off (hud_tty empty) - decoded and logged only".to_string() } else { format!("-> {tty}") });
+        log!(
+            "hud: CarPlay directions on the cluster/HUD {} (profile={} [{}])",
+            if tty.is_empty() { "off (hud_tty empty) - decoded and logged only".to_string() } else { format!("-> {tty}") },
+            profile.name(),
+            why
+        );
         Hud {
             out,
+            profile,
             route: Route::default(),
             tz_min: 0,
             last_rx: None,
@@ -412,25 +513,45 @@ impl Hud {
         self.active = false;
         log!("hud: guidance ended ({why}) - cluster/HUD back to no guidance");
         self.disown();
-        let mut out: Vec<Out> = [
-            (0x4CC, [0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xF0]),
-            (0x4E8, [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00]),
-            (0x640, [0xFF, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0x00]),
-            (0x63E, [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00]),
-            (0x4CC, [0x08, 0, 0, 0, 0, 0, 0, 0]),
-        ]
-        .iter()
-        .map(|(id, d)| can(*id, d))
-        .collect();
-        out.push(tp(0x6E7, &BLANK_STREET));
-        out.push(tp(0x6E7, &BLANK_LIST));
-        out.push(tp(0x6E7, &BLANK_DEST));
-        if self.sent.lanes.is_some() {
-            let mut z = vec![0u8; 81];
-            z[0] = BLANK_LANES[0];
-            out.push(tp(0x680, &z));
-            out.push(tp(0x681, &z));
-        }
+        let out: Vec<Out> = match self.profile {
+            Profile::Gen3 => {
+                let mut v: Vec<Out> = [
+                    (0x4CC, [0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xF0]),
+                    (0x4E8, [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00]),
+                    (0x640, [0xFF, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0x00]),
+                    (0x63E, [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00]),
+                    (0x4CC, [0x08, 0, 0, 0, 0, 0, 0, 0]),
+                ]
+                .iter()
+                .map(|(id, d)| can(*id, d))
+                .collect();
+                v.push(tp(0x6E7, &BLANK_STREET));
+                v.push(tp(0x6E7, &BLANK_LIST));
+                v.push(tp(0x6E7, &BLANK_DEST));
+                if self.sent.lanes.is_some() {
+                    let mut z = vec![0u8; 81];
+                    z[0] = BLANK_LANES[0];
+                    v.push(tp(0x680, &z));
+                    v.push(tp(0x681, &z));
+                }
+                v
+            }
+            Profile::Classic2D => {
+                // Inster / 2D classic idle frames (never touch 0x4E8: that is radio text TP on 2D)
+                let mut v: Vec<Out> = [
+                    (0x115, [0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0]),
+                    (0x123, [0xFF, 0xFF, 0xFF, 0xC0, 0xFF, 0xFF, 0xFF, 0x00]),
+                    (0x1E7, [0xFF, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0x00]),
+                    (0x115, [0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0]),
+                ]
+                .iter()
+                .map(|(id, d)| can(*id, d))
+                .collect();
+                v.push(tp(0x49B, &BLANK_STREET));
+                v.push(tp(0x49B, &BLANK_DEST));
+                v
+            }
+        };
         self.sent = Frames::default();
         self.send(out);
     }
@@ -446,8 +567,16 @@ impl Hud {
         if matches!(r.state, Some(3) | Some(5)) {
             // loading / rerouting: the built-in nav's "calculating" frame
             let mode = if r.state == Some(5) { 0x0A } else { 0x09 };
-            f.can.push((0x4CC, [mode, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0xF0]));
-            f.dest = r.dest.as_deref().map(text_destination);
+            match self.profile {
+                Profile::Gen3 => {
+                    f.can.push((0x4CC, [mode, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0xF0]));
+                    f.dest = r.dest.as_deref().map(text_destination);
+                }
+                Profile::Classic2D => {
+                    f.can.push((0x115, [mode, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0xF0]));
+                    f.dest = r.dest.as_deref().map(text_destination_2d);
+                }
+            }
             return Some(f);
         }
         let cur = r.current.first().copied();
@@ -455,22 +584,8 @@ impl Hud {
         let arrived = r.state == Some(2);
         let lk = if arrived { Look { code: 0x71, arrow: 0, mode: 0x71 } } else { m.map(look)? };
         let dist = if arrived { 0 } else { r.dist_to_maneuver.unwrap_or(0) };
-        let d = le(dist);
         let near = dist <= NEAR_M;
         let arrow = if near { lk.arrow } else { 0xFF };
-        f.can.push((0x4CC, if near {
-            [lk.mode, 0, 0, lk.arrow, d[0], d[1], 0, 0]
-        } else if dist < 1000 {
-            [lk.code, 0, 0, 0xFF, d[0], d[1], 0xF0, 0]
-        } else {
-            let km = le(dist / 1000);
-            [lk.code, 0, 0, 0xFF, km[0], km[1], 0x01, (((dist % 1000) / 100) << 4) as u8]
-        }));
-        let next = |k: u16| cur.and_then(|c| r.maneuvers.get(&(c + k)));
-        let gap = |k: u16| next(k).and_then(|n| n.distance_between).unwrap_or(0);
-        let (g1, g2) = (le(gap(1)), le(gap(2)));
-        f.can.push((0x63E, [0, 0, d[0], d[1], g1[0], g1[1], g2[0], g2[1]]));
-        f.can.push((0x640, [d[0], d[1], 0, 0, 0xFF, 0xFF, 0xFF, bar(dist)]));
         let (eh, em) = match r.time_remaining {
             Some(s) => {
                 let t = ((self.now_utc)() as i64 + s as i64 + i64::from(self.tz_min) * 60).rem_euclid(86400);
@@ -479,24 +594,72 @@ impl Hud {
             None => (0xFF, 0xFF),
         };
         let rem = r.dist_remaining.unwrap_or(0);
-        f.can.push((0x4E8, if rem < 1000 {
-            let x = le(rem);
-            [0x00, eh, em, arrow, x[0], x[1], 0x60, 0]
-        } else {
-            let x = le(rem / 1000);
-            [((((rem % 1000) / 100) as u8) << 4) | 0x01, eh, em, arrow, x[0], x[1], 0x60, 0]
-        }));
         let street = m.and_then(|m| m.after_maneuver_road_name.clone()).filter(|s| !s.is_empty())
             .or_else(|| r.road.clone()).unwrap_or_default();
-        f.dest = r.dest.as_deref().filter(|s| !s.is_empty()).map(text_destination);
-        f.street = (!street.is_empty()).then(|| text_street(&street));
-        let mut codes = vec![lk.code];
-        if !arrived {
-            codes.extend((1..3).filter_map(next).map(|n| look(n).code));
-        }
-        f.list = Some(text_list(&codes, &street));
-        if r.lanes_shown && !arrived {
-            f.lanes = r.lane_index.and_then(|i| r.lanes.get(&i)).map(lanes_msg);
+
+        match self.profile {
+            Profile::Gen3 => {
+                let d = le(dist);
+                f.can.push((0x4CC, if near {
+                    [lk.mode, 0, 0, lk.arrow, d[0], d[1], 0, 0]
+                } else if dist < 1000 {
+                    [lk.code, 0, 0, 0xFF, d[0], d[1], 0xF0, 0]
+                } else {
+                    let km = le(dist / 1000);
+                    [lk.code, 0, 0, 0xFF, km[0], km[1], 0x01, (((dist % 1000) / 100) << 4) as u8]
+                }));
+                let next = |k: u16| cur.and_then(|c| r.maneuvers.get(&(c + k)));
+                let gap = |k: u16| next(k).and_then(|n| n.distance_between).unwrap_or(0);
+                let (g1, g2) = (le(gap(1)), le(gap(2)));
+                f.can.push((0x63E, [0, 0, d[0], d[1], g1[0], g1[1], g2[0], g2[1]]));
+                f.can.push((0x640, [d[0], d[1], 0, 0, 0xFF, 0xFF, 0xFF, bar(dist)]));
+                f.can.push((0x4E8, if rem < 1000 {
+                    let x = le(rem);
+                    [0x00, eh, em, arrow, x[0], x[1], 0x60, 0]
+                } else {
+                    let x = le(rem / 1000);
+                    [((((rem % 1000) / 100) as u8) << 4) | 0x01, eh, em, arrow, x[0], x[1], 0x60, 0]
+                }));
+                f.dest = r.dest.as_deref().filter(|s| !s.is_empty()).map(text_destination);
+                f.street = (!street.is_empty()).then(|| text_street(&street));
+                let mut codes = vec![lk.code];
+                if !arrived {
+                    codes.extend((1..3).filter_map(next).map(|n| look(n).code));
+                }
+                f.list = Some(text_list(&codes, &street));
+                if r.lanes_shown && !arrived {
+                    f.lanes = r.lane_index.and_then(|i| r.lanes.get(&i)).map(lanes_msg);
+                }
+            }
+            Profile::Classic2D => {
+                // 0x115 HU_CLU_PE_02: [type, 0, 0, dir, dist_hi, dist_lo, unit<<4, tenth] (BE)
+                f.can.push((0x115, if near {
+                    let d = be(dist);
+                    [lk.mode, 0, 0, lk.arrow, d[0], d[1], 0x00, 0x00]
+                } else if dist < 1000 {
+                    let d = be(dist);
+                    [lk.code, 0, 0, 0xFF, d[0], d[1], 0x00, 0x00]
+                } else {
+                    let km = be(dist / 1000);
+                    let tenth = ((dist % 1000) / 100) as u8;
+                    [lk.code, 0, 0, 0xFF, km[0], km[1], 0x10, tenth]
+                }));
+                // 0x123 HU_CLU_PE_07: bytes 0-2 = FF FF FF (no lane dist), byte 7 = bar %
+                f.can.push((0x123, [0xFF, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0x00, bar_2d(dist)]));
+                // 0x1E7 HU_CLU_PE_13: [unit<<4|tenth, HH, MM, 00, dist_hi, dist_lo, 09, 00] (BE)
+                if eh != 0xFF || rem > 0 {
+                    f.can.push((0x1E7, if rem < 1000 {
+                        let x = be(rem);
+                        [0x00, eh, em, 0x00, x[0], x[1], 0x09, 0x00]
+                    } else {
+                        let x = be(rem / 1000);
+                        let tenth = ((rem % 1000) / 100) as u8;
+                        [0x10 | tenth, eh, em, 0x00, x[0], x[1], 0x09, 0x00]
+                    }));
+                }
+                f.dest = r.dest.as_deref().filter(|s| !s.is_empty()).map(text_destination_2d);
+                f.street = (!street.is_empty()).then(|| text_street(&street));
+            }
         }
         Some(f)
     }
@@ -508,27 +671,29 @@ impl Hud {
             }
             return;
         };
+        let fast_ids = self.profile.fast_ids();
+        let tp_id = self.profile.tp_text_id();
         let mut out = Vec::new();
         for (id, d) in &f.can {
-            let again = refresh == Refresh::All || (refresh == Refresh::Fast && FAST_IDS.contains(id));
+            let again = refresh == Refresh::All || (refresh == Refresh::Fast && fast_ids.contains(id));
             if again || !self.sent.can.contains(&(*id, *d)) {
                 out.push(can(*id, d));
             }
         }
         // text only when it changes; the list is blanked first, as the built-in nav does
         if f.dest != self.sent.dest {
-            out.push(tp(0x6E7, f.dest.as_deref().unwrap_or(&BLANK_DEST)));
+            out.push(tp(tp_id, f.dest.as_deref().unwrap_or(&BLANK_DEST)));
         }
         if f.street != self.sent.street {
-            out.push(tp(0x6E7, f.street.as_deref().unwrap_or(&BLANK_STREET)));
+            out.push(tp(tp_id, f.street.as_deref().unwrap_or(&BLANK_STREET)));
         }
-        if f.list != self.sent.list {
+        if self.profile == Profile::Gen3 && f.list != self.sent.list {
             out.push(tp(0x6E7, &BLANK_LIST));
             if let Some(l) = &f.list {
                 out.push(tp(0x6E7, l));
             }
         }
-        if f.lanes != self.sent.lanes {
+        if self.profile == Profile::Gen3 && f.lanes != self.sent.lanes {
             let z = {
                 let mut z = vec![0u8; 81];
                 z[0] = BLANK_LANES[0];
@@ -539,12 +704,13 @@ impl Hud {
             out.push(tp(0x681, &l));
         }
         if !self.active {
-            log!("hud: guidance started - CarPlay directions on the cluster/HUD");
+            log!("hud: guidance started - CarPlay directions on the cluster/HUD ({})", self.profile.name());
             self.active = true;
         }
         self.touch_own();
-        let note = format!("4CC {} | list {} | lanes {}",
-            f.can.first().map_or(String::new(), |(_, d)| crate::hex(&d[..4], 4)),
+        let id_tag = match self.profile { Profile::Gen3 => "4CC", Profile::Classic2D => "115" };
+        let note = format!("{id_tag} {} | list {} | lanes {}",
+            f.can.first().map_or(String::new(), |(_, d)| crate::hex(&d[..6], 6)),
             f.list.as_deref().map_or(String::new(), |l| crate::hex(&l[..5], 5)),
             if f.lanes.is_some() { "on" } else { "off" });
         if note != self.last_note {
@@ -900,5 +1066,42 @@ mod tests {
         assert_eq!(roundabout(Some(-90)), Look { code: 0x69, arrow: 0x24, mode: 0x0D });
         assert_eq!(roundabout(Some(0)).code, 0x60);
         assert_eq!([lane_arrow(0), lane_arrow(45), lane_arrow(90), lane_arrow(-90), lane_arrow(180)], [1, 2, 3, 7, 5]);
+    }
+
+    #[test]
+    fn inster_2d_profile_frames_match_ndg_spec() {
+        assert_eq!(detect_profile("auto", "Inster").0, Profile::Classic2D);
+        assert_eq!(detect_profile("2d", "IONIQ 6").0, Profile::Classic2D);
+        assert_eq!(detect_profile("3gen", "Inster").0, Profile::Gen3);
+
+        let mut h = Hud::new_with_profile("", Profile::Classic2D, "test");
+        h.now_utc = || 12 * 3600; // 12:00 UTC
+        h.on_frame(&RouteGuidanceManeuverUpdate {
+            display_component_id: Some(0),
+            index: Some(0),
+            maneuver_type: Some(2), // right turn
+            after_maneuver_road_name: Some("R132".into()),
+            ..Default::default()
+        }.encode());
+        h.on_frame(&RouteGuidanceUpdate {
+            display_component_id: Some(0),
+            state: Some(1),
+            current_maneuver_list: Some(0u16.to_be_bytes().to_vec()),
+            distance_to_maneuver: Some(82),
+            distance_remaining: Some(1500),
+            time_remaining: Some(1800), // 12:30
+            destination_name: Some("Home".into()),
+            ..Default::default()
+        }.encode());
+        let f = h.frames().unwrap();
+        // 0x115: BE 82m (0x0052), right turn 0x0C, near mode 0x0D
+        assert_eq!(f.can[0], (0x115, [0x0D, 0, 0, 0x0C, 0x00, 0x52, 0x00, 0x00]));
+        // 0x123: FF FF FF (no lane dist), bar = ceil(82*100/400) = 21 = 0x15
+        assert_eq!(f.can[1], (0x123, [0xFF, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0x00, 0x15]));
+        // 0x1E7: 1.5 km -> byte0 = 0x15, 12:30, BE 1 km (0x0001), 0x09 0x00
+        assert_eq!(f.can[2], (0x1E7, [0x15, 12, 30, 0x00, 0x00, 0x01, 0x09, 0x00]));
+        assert!(f.can.iter().all(|(id, _)| *id != 0x4E8), "never emit 0x4E8 on 2D");
+        assert!(f.list.is_none());
+        assert!(f.lanes.is_none());
     }
 }
