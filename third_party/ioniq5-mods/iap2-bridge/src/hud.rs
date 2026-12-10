@@ -638,11 +638,11 @@ impl Hud {
                     [lk.mode, 0, 0, lk.arrow, d[0], d[1], 0x00, 0x00]
                 } else if dist < 1000 {
                     let d = be(dist);
-                    [lk.code, 0, 0, 0xFF, d[0], d[1], 0x00, 0x00]
+                    [lk.code, 0, 0, lk.arrow, d[0], d[1], 0x00, 0x00]
                 } else {
                     let km = be(dist / 1000);
                     let tenth = ((dist % 1000) / 100) as u8;
-                    [lk.code, 0, 0, 0xFF, km[0], km[1], 0x10, tenth]
+                    [lk.code, 0, 0, lk.arrow, km[0], km[1], 0x10, tenth]
                 }));
                 // 0x123 HU_CLU_PE_07: bytes 0-2 = FF FF FF (no lane dist), byte 7 = bar %
                 f.can.push((0x123, [0xFF, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0x00, bar_2d(dist)]));

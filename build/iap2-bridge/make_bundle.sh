@@ -23,9 +23,12 @@ sha=$(shasum -a 256 "$STOCK" | cut -d' ' -f1)
 mkdir -p "$B" "$D/out"
 # 1. patched vbtd + blobs
 python3 -I "$D/mkpatch_mac.py" "$STOCK" "$D/out/vbtd-51.patched" "$D/out/vbtd_patch.inc" | tail -1
-# 2. iap2bt (static musl)
+# 2. iap2bt (static musl) — rebuild automatically if missing or older than Rust sources
 IAP=$SHARE/target/x86_64-unknown-linux-musl/release/iap2bt
-[ -s "$IAP" ] || { echo "building iap2bt..."; "$D/build_iap2bt.sh" >/dev/null 2>&1 || { echo "iap2bt build failed"; exit 1; }; }
+if [ ! -s "$IAP" ] || [ -n "$(find "$SHARE/src" "$SHARE/Cargo.toml" -newer "$IAP" 2>/dev/null | head -1)" ]; then
+  echo "building iap2bt..."
+  "$D/build_iap2bt.sh" || { echo "iap2bt build failed"; exit 1; }
+fi
 cp "$IAP" "$B/iap2bt"
 # 3. libcpaac (optional)
 if [ -n "${CPINC:-}" ] && [ -s "$CPINC" ]; then
