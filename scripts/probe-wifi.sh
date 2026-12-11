@@ -4,7 +4,7 @@
 # Safe, non-destructive, makes ZERO changes and does NOT reboot.
 # Can be used in two ways:
 #   1. Standalone: copy onto a USB stick as `payload.sh` and insert in the car.
-#   2. With ioniq6-carplay USB stick: create an empty file `probe-wifi` at the stick root.
+#   2. With addioCable-HyundaiCarplay USB stick: create an empty file `probe-wifi` at the stick root.
 #
 # Output: WIFI-PROBE.log at the USB stick root (or stdout if run manually without a stick).
 set -u
@@ -30,7 +30,7 @@ OUT="$usb_root/WIFI-PROBE.log"
 sec() { printf '\n=== %s ===\n' "$*"; }
 
 {
-	echo "== ioniq6-carplay Wi-Fi hardware probe (read-only) =="
+	echo "== addioCable-HyundaiCarplay Wi-Fi hardware probe (read-only) =="
 	echo "date: $(date 2>/dev/null)"
 	echo "uname: $(uname -a 2>/dev/null)"
 	echo "version: $(cat /etc/version.txt 2>/dev/null || echo none)"

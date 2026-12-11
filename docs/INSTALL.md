@@ -9,7 +9,7 @@ different platform and are not this installer.
   other USB payload mechanism);
 - that stick; optionally a static busybox on it (e.g. `sinon-busybox` or `busybox`) if the unit's
   busybox lacks `sync`/`date` — the payload falls back to `/bin/busybox`;
-- the release (`dist/ioniq6-carplay-<ver>/`) or this repository;
+- the release (`dist/addioCable-HyundaiCarplay-<ver>/`) or this repository;
 - macOS (the host scripts use `shasum`, `cmp`, `cp`).
 
 ## From the repo (developer/agent)

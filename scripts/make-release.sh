@@ -12,7 +12,7 @@ while [ $# -gt 0 ]; do
 	esac
 done
 V=$(cd "$D" && git describe --tags --always --dirty 2>/dev/null || date +%Y-%m-%d)
-[ -n "$OUT" ] || OUT="$D/dist/ioniq6-carplay-$V"
+[ -n "$OUT" ] || OUT="$D/dist/addioCable-HyundaiCarplay-$V"
 B="$D/build/iap2-bridge/bundle"
 SVC="$D/build/iap2-bridge/out/om-iap2-boot.service"
 for f in iap2bt iap2_bridge.sh; do

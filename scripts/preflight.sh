@@ -14,7 +14,7 @@ say() { printf '%s\n' "$*"; }
 fail() { say "FAIL: $*"; exit 1; }
 hash() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 
-say "== ioniq6-carplay preflight =="
+say "== addioCable-HyundaiCarplay preflight =="
 say "date: $(date 2>/dev/null)"
 say "kernel: $(uname -r 2>/dev/null)"
 

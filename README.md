@@ -1,6 +1,6 @@
 <div align="center">
 
-# IONIQ 6 — Native Wireless CarPlay
+# addioCable — Native Wireless CarPlay for Hyundai Gen5W_L
 
 **Dongle-free wireless Apple CarPlay for rooted Hyundai/Kia Linux Gen5W_L head units**
 
