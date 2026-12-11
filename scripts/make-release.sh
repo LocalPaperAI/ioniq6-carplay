@@ -24,6 +24,7 @@ install -m 755 "$D/usb-control/payload.sh" "$OUT/usb/payload.sh"
 install -m 755 "$B/iap2bt" "$OUT/usb/iap2/iap2bt"
 install -m 755 "$B/iap2_bridge.sh" "$OUT/usb/iap2/iap2_bridge.sh"
 if [ -s "$B/libcpaac.so" ]; then install -m 755 "$B/libcpaac.so" "$OUT/usb/iap2/libcpaac.so"; else echo "warn: no libcpaac.so (video-only bundle)"; fi
+if [ -s "$B/libhudshim.so" ]; then install -m 755 "$B/libhudshim.so" "$OUT/usb/iap2/libhudshim.so"; fi
 install -m 644 "$SVC" "$OUT/usb/iap2/om-iap2-boot.service"
 install -m 755 "$D/scripts/capture-cluster.sh" "$OUT/usb/scripts/capture-cluster.sh"
 install -m 755 "$D/scripts/preflight.sh" "$OUT/usb/scripts/preflight.sh"

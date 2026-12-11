@@ -437,6 +437,9 @@ impl Hud {
                         self.route.maneuvers.pop_last();
                     }
                 }
+                if !self.route.current.first().is_some_and(|&c| i >= c && i <= c.saturating_add(2)) {
+                    return;
+                }
             }
             0x5204 => {
                 let Ok(m) = LaneGuidanceInformation::decode(frame) else { return };
@@ -455,6 +458,9 @@ impl Hud {
                     } else {
                         self.route.lanes.pop_last();
                     }
+                }
+                if !self.route.lanes_shown || self.route.lane_index != Some(i) {
+                    return;
                 }
             }
             0x4E0B => {
@@ -1093,19 +1099,42 @@ mod tests {
         h.on_frame(&RouteGuidanceManeuverUpdate {
             display_component_id: Some(0),
             index: Some(0),
+            description: None,
             maneuver_type: Some(2), // right turn
             after_maneuver_road_name: Some("R132".into()),
-            ..Default::default()
+            distance_between: None,
+            distance_between_display: None,
+            distance_between_units: None,
+            driving_side: None,
+            junction_type: None,
+            junction_element_angles: Vec::new(),
+            exit_angle: None,
+            linked_lane_guidance: None,
+            exit_info: None,
         }.encode());
         h.on_frame(&RouteGuidanceUpdate {
             display_component_id: Some(0),
             state: Some(1),
-            current_maneuver_list: Some(0u16.to_be_bytes().to_vec()),
-            distance_to_maneuver: Some(82),
-            distance_remaining: Some(1500),
-            time_remaining: Some(1800), // 12:30
+            maneuver_state: None,
+            current_road_name: None,
             destination_name: Some("Home".into()),
-            ..Default::default()
+            eta: None,
+            time_remaining: Some(1800), // 12:30
+            distance_remaining: Some(1500),
+            distance_remaining_display: None,
+            distance_remaining_units: None,
+            distance_to_maneuver: Some(82),
+            distance_to_maneuver_display: None,
+            distance_to_maneuver_units: None,
+            current_maneuver_list: Some(0u16.to_be_bytes().to_vec()),
+            maneuver_count: None,
+            visible_in_app: None,
+            lane_guidance_index: None,
+            lane_guidance_count: None,
+            lane_guidance_shown: None,
+            source_name: None,
+            source_supports_route_guidance: None,
+            destination_time_zone_offset_minutes: None,
         }.encode());
         let f = h.frames().unwrap();
         // 0x115: BE 82m (0x0052), right turn 0x0C, near mode 0x0D
@@ -1126,10 +1155,18 @@ mod tests {
             h.on_frame(&RouteGuidanceManeuverUpdate {
                 display_component_id: Some(0),
                 index: Some(i),
+                description: None,
                 maneuver_type: Some(if i == 3 { 6 } else { 2 }),
-                exit_angle: (i == 3).then_some(0),
                 after_maneuver_road_name: Some(format!("Road {i}")),
-                ..Default::default()
+                distance_between: None,
+                distance_between_display: None,
+                distance_between_units: None,
+                driving_side: None,
+                junction_type: None,
+                junction_element_angles: Vec::new(),
+                exit_angle: (i == 3).then_some(0),
+                linked_lane_guidance: None,
+                exit_info: None,
             }.encode());
         }
         let mut u = RouteGuidanceUpdate::decode(&demo_route()[4].1).unwrap();

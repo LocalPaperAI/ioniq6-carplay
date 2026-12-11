@@ -32,14 +32,18 @@
 #ifndef SHIM_FLAG
 #define SHIM_FLAG "/run/om_hud_own"
 #endif
+#ifndef SHIM_OFF
+#define SHIM_OFF "/run/iap2bt/hudshim.off"
+#endif
 #ifndef SHIM_LOG
-#define SHIM_LOG "/rw_data/om/hud-shim.log"
+#define SHIM_LOG "/run/iap2bt/hud-shim.log"
 #endif
 #ifndef SHIM_TTY
 #define SHIM_TTY "/dev/ttyS1"
 #endif
 #define FRESH_S 3      /* the flag counts while touched within this many seconds */
 #define SHOW_WRITES 40 /* UART writes logged in hex after loading */
+#define LOG_MAX (256u * 1024u)
 #define MAX_BUF 4096
 
 #define EXPORT __attribute__((visibility("default")))
@@ -53,8 +57,17 @@ static unsigned shown, unparsed, owned_now;
 static unsigned long dropped, passed;
 static time_t last_summary;
 
-static const uint16_t NAV_CAN[] = {0x4CC, 0x4E8, 0x63E, 0x640, 0x641, 0x642};
-static const uint16_t NAV_TP[] = {0x6E7, 0x680, 0x681};
+/* 3gen (IONIQ 5/6, EV6): 0x4CC/0x4E8/0x63E/0x640/0x641/0x642 + TP 0x6E7/0x680/0x681
+ * 2D classic (Inster):   0x115/0x123/0x1E7/0x1E8             + TP 0x49B/0x4E1/0x4CF
+ * Note: 0x4E8 is NOT in NAV_TP because on 2D it carries radio text TP. */
+static const uint16_t NAV_CAN[] = {
+    0x4CC, 0x4E8, 0x63E, 0x640, 0x641, 0x642,
+    0x115, 0x123, 0x1E7, 0x1E8,
+};
+static const uint16_t NAV_TP[] = {
+    0x6E7, 0x680, 0x681,
+    0x49B, 0x4E1, 0x4CF,
+};
 
 /* stat/fstat as system calls: the unit's glibc 2.25 exports only __xstat/__fxstat (its stat() is
  * an inline wrapper in libc_nonshared.a); on x86-64 the kernel's struct stat is glibc's */
@@ -71,6 +84,9 @@ static ssize_t raw_write(int fd, const void *b, size_t n) {
 
 static void lg(const char *fmt, ...) {
     if (logfd < 0)
+        return;
+    off_t sz = lseek(logfd, 0, SEEK_END);
+    if (sz >= (off_t)LOG_MAX)
         return;
     char b[600];
     struct timespec ts;
@@ -120,6 +136,8 @@ __attribute__((constructor)) static void init(void) {
 /* iap2bt guides right now */
 static int owned(void) {
     struct stat st;
+    if (st_path(SHIM_OFF, &st) == 0)
+        return 0;
     if (st_path(SHIM_FLAG, &st) != 0)
         return 0;
     time_t now = time(NULL);

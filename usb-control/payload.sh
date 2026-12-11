@@ -141,6 +141,7 @@ if [ -f "$usb_root/collect" ] || [ -f "$usb_root/collect-keep" ]; then
 		[ -f "/rw_data/om/$f" ] && { cp "/rw_data/om/$f" "$usb_root/collected/$f" && log "collected $f"; }
 	done
 	[ -f /run/iap2bt/cpaac.log ] && { cp /run/iap2bt/cpaac.log "$usb_root/collected/cpaac-run.log"; log "collected cpaac-run.log"; }
+	[ -f /run/iap2bt/hud-shim.log ] && { cp /run/iap2bt/hud-shim.log "$usb_root/collected/hud-shim.log"; log "collected hud-shim.log"; }
 	for f in /run/iap2bt/iap2-chanmon.log /rw_data/om/iap2-chanmon.log; do
 		[ -f "$f" ] && { cp "$f" "$usb_root/collected/chanmon.log"; log "collected chanmon.log"; break; }
 	done
@@ -323,7 +324,7 @@ if [ -f "$usb_root/uninstall" ]; then
 	rm -f /etc/systemd/system/multi-user.target.wants/om-iap2-boot.service
 	rm -f /etc/systemd/system/om-iap2-boot.service
 	systemctl daemon-reload 2>/dev/null || true
-	rm -rf /rw_data/om/iap2 /rw_data/om/b
+	rm -rf /rw_data/om/iap2 /rw_data/om/b /rw_data/om/mm
 	mv "$usb_root/uninstall" "$usb_root/uninstall.done" 2>/dev/null
 	log "uninstall: boot unit + autostart + bundle removed - rebooting to stock"
 	reboot_hu
@@ -353,14 +354,14 @@ if [ -f "$usb_root/deploy" ] && [ -d "$usb_root/iap2" ]; then
 	fi
 
 	mkdir -p /rw_data/om/iap2
-	for f in iap2_bridge.sh iap2bt libcpaac.so; do
+	for f in iap2_bridge.sh iap2bt libcpaac.so libhudshim.so; do
 		if [ -f "$usb_root/iap2/$f" ]; then
 			cp "$usb_root/iap2/$f" "/rw_data/om/iap2/$f.new" && chmod 755 "/rw_data/om/iap2/$f.new" && mv -f "/rw_data/om/iap2/$f.new" "/rw_data/om/iap2/$f" && log "deployed $f"
 		else
 			log "deploy: missing $f"
 		fi
 	done
-	for f in display.conf margin.conf alsa.conf extra.conf sniff nosniff diag chanim_off lane_default smooth.conf delay.conf; do
+	for f in display.conf margin.conf alsa.conf extra.conf sniff nosniff diag chanim_off lane_default smooth.conf delay.conf nohudshim; do
 		[ -f "$usb_root/iap2/$f" ] || continue
 		if [ "$f" = display.conf ] && [ ! -s "$usb_root/iap2/$f" ]; then
 			log "deploy: iap2/display.conf is empty - keeping the unit's override (clear-display removes it)"

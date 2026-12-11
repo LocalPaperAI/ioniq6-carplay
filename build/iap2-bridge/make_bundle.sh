@@ -32,7 +32,7 @@ fi
 cp "$IAP" "$B/iap2bt"
 # 3. libcpaac (optional)
 if [ -n "${CPINC:-}" ] && [ -s "$CPINC" ]; then
-  cp "$CPINC" "$D/out/cpaac.inc"
+  [ "$CPINC" -ef "$D/out/cpaac.inc" ] || cp "$CPINC" "$D/out/cpaac.inc"
   src=$(sed -n 's/^CPAAC_REAL=//p' "$CPINC")
   [ -s "$(dirname "$CPINC")/libcpaac.so" ] && cp "$(dirname "$CPINC")/libcpaac.so" "$B/libcpaac.so"
 else
@@ -44,9 +44,31 @@ CPAAC_REAL=/rw_data/om/a/libCarPlayAppFramework.real.so
 EOF
   rm -f "$B/libcpaac.so"
 fi
+# 3b. libhudshim.so (optional — filters built-in AppNavi idle compass frames in micommanager)
+HUDSHIM_SRC=$SHARE/hudshim/hudshim.c
+if [ -n "${HUDSHIM_INC:-}" ] && [ -s "$HUDSHIM_INC" ]; then
+  [ "$HUDSHIM_INC" -ef "$D/out/hudshim.inc" ] || cp "$HUDSHIM_INC" "$D/out/hudshim.inc"
+  [ -s "$(dirname "$HUDSHIM_INC")/libhudshim.so" ] && cp "$(dirname "$HUDSHIM_INC")/libhudshim.so" "$B/libhudshim.so"
+elif [ -s "$D/unitlibs/libc.so.6" ] && [ -s "$D/unitlibs/libdl.so.2" ] && [ -s "$HUDSHIM_SRC" ]; then
+  if [ ! -s "$D/out/libhudshim.so" ] || [ ! -s "$D/out/hudshim.inc" ] || \
+     [ "$HUDSHIM_SRC" -nt "$D/out/libhudshim.so" ] || [ "$D/build_hudshim_zig.sh" -nt "$D/out/libhudshim.so" ]; then
+    echo "building libhudshim.so..."
+    LIBS="$D/unitlibs" OUT="$D/out" "$D/build_hudshim_zig.sh"
+  fi
+  cp "$D/out/libhudshim.so" "$B/libhudshim.so"
+else
+  cat > "$D/out/hudshim.inc" <<'EOF'
+# placeholder: libhudshim.so not built (needs unitlibs/libc.so.6 + libdl.so.2)
+HUDSHIM_SHA=""
+HUDSHIM_DLT_SHA=""
+HUDSHIM_REAL=/rw_data/om/mm/libdlt.real.so
+EOF
+  rm -f "$B/libhudshim.so"
+fi
 # 4. script
-python3 -I "$D/gen_iap2_bridge.py" "$TPL" "$D/out/vbtd_patch.inc" "$D/out/cpaac.inc" "$B/iap2_bridge.sh" "$SSID" "$PSK"
+python3 -I "$D/gen_iap2_bridge.py" "$TPL" "$D/out/vbtd_patch.inc" "$D/out/cpaac.inc" "$B/iap2_bridge.sh" "$SSID" "$PSK" "$D/out/hudshim.inc"
 chmod 755 "$B/iap2_bridge.sh" "$B/iap2bt"
+[ -s "$B/libhudshim.so" ] && chmod 755 "$B/libhudshim.so"
 
 # 5. checks
 bash -n "$B/iap2_bridge.sh" || { echo "generated script fails bash -n"; exit 1; }
@@ -66,6 +88,7 @@ Built $(date '+%Y-%m-%d %H:%M') on the Mac.
 | iap2_bridge.sh | $(shasum -a 256 "$B/iap2_bridge.sh" | cut -c1-16) |
 | patched vbtd (built on the unit) | $psha |
 $( [ -s "$B/libcpaac.so" ] && echo "| libcpaac.so | $(shasum -a 256 "$B/libcpaac.so" | cut -c1-16) |" )
+$( [ -s "$B/libhudshim.so" ] && echo "| libhudshim.so | $(shasum -a 256 "$B/libhudshim.so" | cut -c1-16) |" )
 
 AP: ssid=$SSID  psk=$PSK  (from AP.txt; the script also accepts iap2_ap.txt on a USB stick)
 

@@ -1,10 +1,14 @@
 # Changelog
 
-## 2026-12-11 (Fix TBT stalling on long routes > 60 maneuvers)
+## 2026-12-11 (Cluster TBT stability: `libhudshim.so` + long-route fix)
 
+- **Built-in `AppNavi` compass filter (`libhudshim.so`, VM-verified — pending real-car test):**
+  - Cross-compiled `third_party/ioniq5-mods/iap2-bridge/hudshim/hudshim.c` (`build/iap2-bridge/build_hudshim_zig.sh`, glibc 2.25) with both **3Gen** (`0x4CC/0x4E8/0x63E/0x640/0x641/0x642`, TP `0x6E7/0x680/0x681`) and **2D/Inster** (`0x115/0x123/0x1E7/0x1E8`, TP `0x49B/0x4E1/0x4CF`) nav IDs, tmpfs logging (`/run/iap2bt/hud-shim.log`, 256 KB cap), and `/run/iap2bt/hudshim.off` runtime kill switch.
+  - Integrated into `make_bundle.sh`, `gen_iap2_bridge.py`, `templates/iap2_bridge.sh.in` (`hudshim_up()`/`hudshim_down()`, brief bind-mount over `/usr/lib/libdlt.so.2.17.0` during `dbus-com.lge.car.micom.service` restart then immediately unmounted, opt-out via `iap2_nohudshim`/`nohudshim`), `make-release.sh`, and `usb-control/payload.sh`.
+  - **Live Gen5W_L VM verified:** 0 Smack denials; `0x4CC` and `0x115` dropped while `/run/om_hud_own` is active while non-nav `0x4AE` passes through; instant restore when `/run/om_hud_own` is removed.
 - **Long-route TBT fix (`third_party/ioniq5-mods/iap2-bridge/src/hud.rs`):**
   - Fixed an upstream bug where `maneuvers` and `lanes` were capped at 60 entries using `pop_first()`: on long trips (> 60 maneuvers, e.g. 160+ km), incoming higher-indexed `0x5202` maneuvers evicted the active early maneuvers (`#0..#N`), causing `frames()` to return `None` and freezing the cluster at the start of the route.
-  - Raised the cap to 2048 with current-index-safe eviction (never evicting the active maneuver) and cleared stale maneuver/lane tables on route end (`state == 0` / `end()`).
+  - Raised the cap to 2048 with current-index-safe eviction (never evicting the active maneuver), cleared stale maneuver/lane tables on route end (`state == 0` / `end()`), and skipped redundant `render()` passes on out-of-window `0x5202`/`0x5204` updates.
 
 ## 2026-12-10 / 2026-12-11 (Hyundai Inster / 2D Classic cluster TBT & AP SSID — car-verified)
 
