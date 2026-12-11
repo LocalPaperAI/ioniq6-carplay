@@ -96,4 +96,7 @@ A preflight refusal means the unit's stock files differ: build/port per unit (`c
   (`src/nowplaying.rs`, `vendor/cpaac.c` `/tmp/iAp2Socket` proxy, `templates/iap2_bridge.sh.in`
   `/run/iap2bt/cpnp.down`) is locally build-verified, live-VM verified (0 Smack denials,
   `setNowplayingInfo`, cluster CAN-TP, `/app/data/AppProjection/CP-AlbumArt/artwork_0.jpg`),
-  and **car-verified** on 2026-12-09.
+  and **car-verified** on 2026-12-09. **Hyundai Inster (`2D` cluster)** support (`src/hud.rs`
+  `0x115`/`0x123`/`0x1E7`/TP `0x49B`, `Inster-CarPlay` AP auto-naming, PCIe Broadcom preflight)
+  is **car-verified** on 2026-12-11. Supported vehicles: **Hyundai IONIQ 6** (verified),
+  **Hyundai Inster** (verified), **Hyundai IONIQ 5** (potentially supported, untested).

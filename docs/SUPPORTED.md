@@ -1,15 +1,17 @@
 # Supported units
 
-This release targets the **Linux-based Gen5W_L** with the **260128** build (the reference:
-IONIQ 6 EU `CE_E.EUR.S5W_L.001.001.260128`). The preflight enforces the exact stock hashes and
-the Wi-Fi radio; anything else is refused and nothing is changed.
+This release targets rooted **Linux-based Gen5W_L** head units on the **260128** build. The
+fail-closed preflight enforces the exact stock hashes and a Broadcom Wi-Fi radio (PCIe `0x14e4` or
+SDIO `0x02d0`); anything else is refused and nothing is changed.
 
-| Unit | FW | Wi-Fi | Result |
-|---|---|---|---|
-| IONIQ 6 EU (reference) | 260128 | BCM4359 SDIO | verified; the release target |
-| other Gen5W_L with the same stock binaries | 260128 | Broadcom radio | enabled by the preflight |
-| any unit | other build | — | refused: the stock `vbtd`/framework differ; build per unit (`docs/REPRODUCE.md`) |
-| any unit | any | no Wi-Fi radio | refused: wireless CarPlay is impossible; wired CarPlay only |
+| Vehicle / Unit | FW | Wi-Fi | Cluster TBT | Status |
+|---|---|---|---|---|
+| **Hyundai IONIQ 6** (EU) | `260128` | Broadcom (`bcmdhd`) | `3gen` (`0x4CC`/`0x4E8`/`0x6E7`) | **Verified** |
+| **Hyundai Inster** (EU) | `260128` | Broadcom PCIe (`14e4:43ef`) | `2D` (`0x115`/`0x123`/`0x1E7`/`0x49B`, auto-detected) | **Verified** |
+| **Hyundai IONIQ 5** | `260128` | Broadcom (`bcmdhd`) | `3gen` (`0x4CC`/`0x4E8`/`0x6E7`) | **Potentially supported (untested)** |
+| Other Gen5W_L with matching stock binaries | `260128` | Broadcom PCIe/SDIO | auto (`3gen` default; `hud_profile=2d\|3gen` override) | Untested (allowed by preflight) |
+| Any unit on another build | other | — | — | Refused: stock `vbtd`/framework differ; port per unit (`docs/REPRODUCE.md`) |
+| Any Wi-Fi-less unit (e.g. some EV6 trims) | any | none | — | Refused: wireless CarPlay is impossible; wired CarPlay only |
 
 Reference hashes (the preflight checks them):
 

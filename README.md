@@ -19,7 +19,11 @@
 ---
 
 > [!IMPORTANT]
-> **Supported hardware only:** Rooted **Linux Gen5W_L** (`260128`) with a Broadcom Wi-Fi radio and writable `/rw_data`.
+> **Supported vehicles (Linux Gen5W_L `260128` + Broadcom Wi-Fi + writable `/rw_data`):**
+> - **Hyundai IONIQ 6** — **Verified** (`3gen` cluster TBT, `IONIQ6-CarPlay` AP)
+> - **Hyundai Inster** — **Verified** (auto-detected `2D` cluster TBT, `Inster-CarPlay` AP)
+> - **Hyundai IONIQ 5** — **Potentially supported (untested)** (same Linux Gen5W_L `260128` stack & `3gen` cluster)
+>
 > Android-based Gen5W units and Wi-Fi-less units (some EV6 trims) are **not supported**.
 > The USB installer runs a fail-closed [preflight check](scripts/preflight.sh) and refuses unsupported units without changing a single file.
 
@@ -41,9 +45,9 @@
 | Feature | State | Details |
 |---|:---:|---|
 | Wireless CarPlay at boot | **Working** | Automatic via `om-iap2-boot.service` + autostart |
-| BT iAP2 pairing & 5 GHz AP | **Working** | Patched `vbtd` + `iap2bt` (`IONIQ6-CarPlay`, ch149) |
+| BT iAP2 pairing & 5 GHz AP | **Working** | Patched `vbtd` + `iap2bt` (auto-named `IONIQ6-CarPlay` / `Inster-CarPlay`, ch149) |
 | Media audio (AAC-LC 102) | **Fixed** | Exact-frame timeline (`frames=1`) + EMA delay (`ema_ms=500`) |
-| Cluster + HUD turn-by-turn | **Working** | Verified with **Apple Maps** and **Google Maps** |
+| Cluster + HUD turn-by-turn | **Working** | Verified on **IONIQ 6** (`3gen`) and **Inster** (`2D`, auto-detected) with **Apple Maps** & **Google Maps** |
 | Display scale / DPI | **Fixed** | Matches wired CarPlay |
 | Offline USB install & rollback | **Working** | Fail-closed `preflight.sh` + `SHA256SUMS` verification |
 | Siri & phone calls | **Working** | Opus 16/24 kHz + echo cancelling (ECNR) |
@@ -190,12 +194,12 @@ See [usb-control/README.md](usb-control/README.md) for full details.
 
 | | |
 |---|---|
-| **Vehicle** | Hyundai IONIQ 6 (EU) — same Linux Gen5W_L stack as IONIQ 5 (not ccNC) |
-| **Firmware** | `CE_E.EUR.S5W_L.001.001.260128` |
+| **Vehicles** | **Hyundai IONIQ 6** (verified), **Hyundai Inster** (verified), **Hyundai IONIQ 5** (potentially supported, untested) — Linux Gen5W_L (not ccNC) |
+| **Firmware** | `S5W_L.001.001.260128` |
 | **SoC / OS** | Intel Atom A3930 · Linux 4.1 · glibc 2.25 |
-| **Wi-Fi / BT** | Broadcom BCM4359 (`bcmdhd` SDIO) · `vbtd-51` |
+| **Wi-Fi / BT** | Broadcom BCM4359 (`bcmdhd` PCIe/SDIO) · `vbtd-51` |
 
 </details>
 
-Built on `ioniq5-mods` and [LIVI](https://github.com/f-io/LIVI) (**GPL-3.0-or-later**). See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md).
+Built on `ioniq5-mods` and [LIVI](https://github.com/f-io/LIVI) (**GPL-3.0-or-later**); Hyundai Inster `2D` cluster CAN layout informed by [cohaolain/ndg](https://github.com/cohaolain/ndg). See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md).
 Proprietary Hyundai/LG binaries, secrets (`AP.txt`), and unit logs are strictly excluded and never committed.
