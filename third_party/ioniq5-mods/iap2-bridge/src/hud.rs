@@ -111,6 +111,8 @@ pub fn detect_profile(setting: &str, car_name: &str) -> (Profile, &'static str) 
 }
 const STALE: Duration = Duration::from_secs(30); // no guidance update for this long: blank
 const ARRIVED_HOLD: Duration = Duration::from_secs(10);
+const MAX_MANEUVERS: usize = 2048;
+const MAX_LANES: usize = 2048;
 const FRAME_GAP: Duration = Duration::from_millis(3);
 /// between two text messages on one CAN id: the micom does the ISO-TP itself, and a message that
 /// arrives while it still sends the previous one garbles both ("Lanandlyst Væng", car 2026-11-29);
@@ -425,8 +427,15 @@ impl Hud {
                       between {:?} m lanes {:?}", m.maneuver_type, m.driving_side, m.junction_type, m.exit_angle,
                      m.junction_element_angles, m.after_maneuver_road_name, m.distance_between, m.linked_lane_guidance);
                 self.route.maneuvers.insert(i, m);
-                while self.route.maneuvers.len() > 60 {
-                    self.route.maneuvers.pop_first();
+                while self.route.maneuvers.len() > MAX_MANEUVERS {
+                    let cur = self.route.current.first().copied();
+                    let evict_first = self.route.maneuvers.keys().next().copied()
+                        .is_some_and(|first| cur.is_some_and(|c| first < c));
+                    if evict_first {
+                        self.route.maneuvers.pop_first();
+                    } else {
+                        self.route.maneuvers.pop_last();
+                    }
                 }
             }
             0x5204 => {
@@ -437,8 +446,15 @@ impl Hud {
                     .collect();
                 log!("hud: lane set #{i} {lanes:?} {:?}", m.description);
                 self.route.lanes.insert(i, m);
-                while self.route.lanes.len() > 60 {
-                    self.route.lanes.pop_first();
+                while self.route.lanes.len() > MAX_LANES {
+                    let cur = self.route.lane_index;
+                    let evict_first = self.route.lanes.keys().next().copied()
+                        .is_some_and(|first| cur.is_some_and(|c| first < c));
+                    if evict_first {
+                        self.route.lanes.pop_first();
+                    } else {
+                        self.route.lanes.pop_last();
+                    }
                 }
             }
             0x4E0B => {
@@ -456,8 +472,7 @@ impl Hud {
     fn guidance(&mut self, m: RouteGuidanceUpdate) {
         let r = &mut self.route;
         if m.state == Some(0) {
-            let (maneuvers, lanes) = (std::mem::take(&mut r.maneuvers), std::mem::take(&mut r.lanes));
-            *r = Route { maneuvers, lanes, ..Route::default() };
+            *r = Route::default();
         }
         let before = (r.state, r.current.clone(), r.lanes_shown, r.lane_index);
         r.state = m.state.or(r.state);
@@ -504,8 +519,7 @@ impl Hud {
 
     /// The CarPlay session or the phone went away.
     pub fn end(&mut self, why: &str) {
-        let (maneuvers, lanes) = (std::mem::take(&mut self.route.maneuvers), std::mem::take(&mut self.route.lanes));
-        self.route = Route { maneuvers, lanes, ..Route::default() };
+        self.route = Route::default();
         self.arrived_at = None;
         if !self.active {
             return;
@@ -1103,5 +1117,27 @@ mod tests {
         assert!(f.can.iter().all(|(id, _)| *id != 0x4E8), "never emit 0x4E8 on 2D");
         assert!(f.list.is_none());
         assert!(f.lanes.is_none());
+    }
+
+    #[test]
+    fn long_route_over_60_maneuvers_keeps_current_maneuver() {
+        let mut h = hud();
+        for i in 0..100u16 {
+            h.on_frame(&RouteGuidanceManeuverUpdate {
+                display_component_id: Some(0),
+                index: Some(i),
+                maneuver_type: Some(if i == 3 { 6 } else { 2 }),
+                exit_angle: (i == 3).then_some(0),
+                after_maneuver_road_name: Some(format!("Road {i}")),
+                ..Default::default()
+            }.encode());
+        }
+        let mut u = RouteGuidanceUpdate::decode(&demo_route()[4].1).unwrap();
+        u.current_maneuver_list = Some(3u16.to_be_bytes().to_vec());
+        u.distance_to_maneuver = Some(250);
+        u.distance_remaining = Some(166_000);
+        h.on_frame(&u.encode());
+        let f = h.frames().expect("current maneuver #3 must not be evicted on long routes");
+        assert_eq!(f.street, Some(text_street("Road 3")));
     }
 }

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-11 (Fix TBT stalling on long routes > 60 maneuvers)
+
+- **Long-route TBT fix (`third_party/ioniq5-mods/iap2-bridge/src/hud.rs`):**
+  - Fixed an upstream bug where `maneuvers` and `lanes` were capped at 60 entries using `pop_first()`: on long trips (> 60 maneuvers, e.g. 160+ km), incoming higher-indexed `0x5202` maneuvers evicted the active early maneuvers (`#0..#N`), causing `frames()` to return `None` and freezing the cluster at the start of the route.
+  - Raised the cap to 2048 with current-index-safe eviction (never evicting the active maneuver) and cleared stale maneuver/lane tables on route end (`state == 0` / `end()`).
+
 ## 2026-12-10 / 2026-12-11 (Hyundai Inster / 2D Classic cluster TBT & AP SSID — car-verified)
 
 - **Multi-cluster TBT profile (`src/hud.rs`, `src/conf.rs`, `src/main.rs`):**
