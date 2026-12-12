@@ -13,10 +13,11 @@
 //! all stock wired iAP2Service traffic transparently.
 
 use std::io::Write;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use iap2_csm::CsmMessage;
 use iap2_csm::messages::now_playing::{NowPlayingUpdate, PlaybackStatus};
-use tokio::sync::mpsc::{self, UnboundedSender};
 
 use crate::log;
 
@@ -25,6 +26,7 @@ const EV_FILE_TRANSFER_UPDATE: u32 = 0x5687;
 const FT_STATE_FINISH: u32 = 11;
 const FT_SETUP_NOWPLAYING_ARTWORK: u32 = 2;
 const MAX_ARTWORK_BYTES: usize = 2 * 1024 * 1024;
+const TX_QUEUE_CAP: usize = 16;
 
 #[derive(Default)]
 struct MarshalBuf {
@@ -202,8 +204,9 @@ pub fn encode_artwork(buf_id: u8, data: &[u8]) -> Vec<u8> {
 
 #[derive(Clone)]
 pub struct Bridge {
-    tx: Option<UnboundedSender<Vec<u8>>>,
+    tx: Option<SyncSender<Vec<u8>>>,
     art_seq: Arc<Mutex<u8>>,
+    drops: Arc<AtomicU64>,
 }
 
 impl Bridge {
@@ -211,9 +214,9 @@ impl Bridge {
         let tx = if std::path::Path::new(fifo_path).exists() {
             match std::fs::OpenOptions::new().read(true).write(true).open(fifo_path) {
                 Ok(mut f) => {
-                    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+                    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(TX_QUEUE_CAP);
                     std::thread::spawn(move || {
-                        while let Some(txn) = rx.blocking_recv() {
+                        for txn in rx {
                             let mut rec = (txn.len() as u32).to_be_bytes().to_vec();
                             rec.extend_from_slice(&txn);
                             if let Err(e) = f.write_all(&rec) {
@@ -233,14 +236,32 @@ impl Bridge {
             log!("nowplaying: no FIFO at {fifo_path} - off");
             None
         };
-        Self { tx, art_seq: Arc::new(Mutex::new(0)) }
+        Self { tx, art_seq: Arc::new(Mutex::new(0)), drops: Arc::new(AtomicU64::new(0)) }
+    }
+
+    fn enqueue(&self, txn: Vec<u8>) {
+        let Some(tx) = &self.tx else { return };
+        match tx.try_send(txn) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                let n = self.drops.fetch_add(1, Ordering::Relaxed) + 1;
+                if n == 1 || n % 100 == 0 {
+                    log!("nowplaying: FIFO queue full, dropped {n} update(s) (AppProjection not draining)");
+                }
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                let n = self.drops.fetch_add(1, Ordering::Relaxed) + 1;
+                if n == 1 || n % 100 == 0 {
+                    log!("nowplaying: FIFO writer disconnected, dropped {n} update(s)");
+                }
+            }
+        }
     }
 
     pub fn on_frame(&self, msg_id: u16, frame: &[u8]) {
-        if msg_id != 0x5001 {
+        if msg_id != 0x5001 || self.tx.is_none() {
             return;
         }
-        let Some(tx) = &self.tx else { return };
         let Ok(update) = NowPlayingUpdate::decode(frame) else {
             return;
         };
@@ -256,12 +277,11 @@ impl Bridge {
             }
         }
         let txn = encode_now_playing(&update);
-        let _ = tx.send(txn);
+        self.enqueue(txn);
     }
 
     pub fn on_artwork(&self, data: Vec<u8>) {
-        let Some(tx) = &self.tx else { return };
-        if data.is_empty() || data.len() > MAX_ARTWORK_BYTES {
+        if self.tx.is_none() || data.is_empty() || data.len() > MAX_ARTWORK_BYTES {
             return;
         }
         let buf_id = {
@@ -272,7 +292,7 @@ impl Bridge {
         };
         log!("nowplaying: artwork {} bytes (buf_id={buf_id}) -> AppProjection", data.len());
         let txn = encode_artwork(buf_id, &data);
-        let _ = tx.send(txn);
+        self.enqueue(txn);
     }
 }
 
@@ -310,5 +330,37 @@ mod tests {
         assert_eq!(art.len() % 4, 0);
         assert_eq!(u32::from_le_bytes(art[0..4].try_into().unwrap()), 0x5687);
         assert_eq!(u32::from_le_bytes(art[0x38..0x3C].try_into().unwrap()) as usize, art.len());
+    }
+
+    #[test]
+    fn bounded_nonblocking_when_pipe_not_drained() {
+        let p = std::env::temp_dir().join(format!("iap2bt-np-bounded-{}", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let c = std::ffi::CString::new(p.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+
+        let b = Bridge::open(p.to_str().unwrap());
+        assert!(b.tx.is_some());
+
+        let frame = NowPlayingUpdate {
+            media_item_attributes: None,
+            playback_attributes: Some(PlaybackAttributes {
+                status: Some(PlaybackStatus::Playing),
+                elapsed_ms: Some(1_000),
+                app_name: None,
+                app_bundle_id: None,
+            }),
+        }
+        .encode();
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..40 {
+            b.on_artwork(vec![0xAB; 128 * 1024]);
+            b.on_frame(0x5001, &frame);
+        }
+        assert!(t0.elapsed() < std::time::Duration::from_secs(1), "on_artwork/on_frame must not block");
+        assert!(b.drops.load(Ordering::Relaxed) > 0, "excess updates must be dropped when pipe is not drained");
+
+        let _ = std::fs::remove_file(&p);
     }
 }

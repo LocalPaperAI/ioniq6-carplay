@@ -145,8 +145,18 @@ make_fifo(){
   # iAP2 inside the CarPlay session (libcpaac.so <-> iap2bt, src/tunnel.rs); stick iap2_notunnel = off
   rm -f "$R/cptun.up" "$R/cptun.down" "$R/cpnp.down"
   # Wireless NowPlaying + Artwork bridge (iap2bt -> libcpaac.so /tmp/iAp2Socket proxy)
-  np_off=0
-  for m in $(usb_mounts); do [ -f "$m/iap2_nonp" ] && np_off=1; done
+  np_off=0; np_why=""
+  for m in $(usb_mounts); do [ -f "$m/iap2_nonp" ] && { np_off=1; np_why="$m/iap2_nonp"; break; }; done
+  if [ "$np_off" -eq 0 ]; then
+    _aoff=$(audio_off_reason)
+    if [ -n "$_aoff" ]; then
+      np_off=1; np_why="audio off: $_aoff"
+    elif [ "${MODE:-}" = wired ]; then
+      np_off=1; np_why="wired mode (cpaac.off)"
+    elif [ "${MODE:-}" = boot ] && [ -f "$OM/iap2/wiredboot" ]; then
+      np_off=1; np_why="wiredboot (cpaac.off)"
+    fi
+  fi
   if [ "$np_off" -eq 0 ]; then
     mkfifo "$R/cpnp.down" 2>/dev/null || mknod "$R/cpnp.down" p 2>/dev/null
     chmod 666 "$R/cpnp.down"; chsmack -a '*' "$R/cpnp.down" 2>/dev/null
@@ -156,7 +166,7 @@ make_fifo(){
       chsmack -a 'App::projection' /app/data/AppProjection /app/data/AppProjection/CP-AlbumArt 2>/dev/null || true
     fi
   else
-    L "NowPlaying bridge: off (iap2_nonp)"
+    L "NowPlaying bridge: off ($np_why)"
   fi
   for m in $(usb_mounts); do [ -f "$m/iap2_notunnel" ] && { L "iAP2 tunnel: off ($m/iap2_notunnel)"; return 0; }; done
   for f in cptun.up cptun.down; do mkfifo "$R/$f" 2>/dev/null || mknod "$R/$f" p 2>/dev/null; done
@@ -405,8 +415,10 @@ ap_creds(){
     [ -n "$AP_PSK" ] && AP_SRC="/etc/owner script variable"
   fi
   [ -n "$AP_PSK" ] || { AP_PSK=ChangeMe-OwnerPSK; AP_SRC="GUESS (owner default) - put psk=... in iap2_ap.txt on the stick if wrong"; }
-  [ -n "$AP_SSID" ] || AP_SSID=IONIQ5-OWNER
-  case "$_vbt_name:$AP_SSID" in *[Ii]nster*:IONIQ*-CarPlay|*[Ii]nster*:Ioniq*-CarPlay) AP_SSID=Inster-CarPlay ;; esac
+  if [ -z "$AP_SSID" ]; then
+    AP_SSID=IONIQ5-OWNER
+    case "$_vbt_name:$AP_SSID" in *[Ii]nster*:IONIQ*-CarPlay|*[Ii]nster*:Ioniq*-CarPlay) AP_SSID=Inster-CarPlay ;; esac
+  fi
   L "AP credentials: ssid='$AP_SSID' passphrase ${#AP_PSK} chars '$(echo "$AP_PSK" | cut -c1-2)...' from $AP_SRC"
 }
 
@@ -710,12 +722,10 @@ audio_summary(){
 # ---- cluster TBT filter: libhudshim.so in micommanager_userspace ----
 # While CarPlay navigates, built-in AppNavi still sends idle compass / no-nav frames on 0x4CC (3Gen)
 # or 0x115 (2D/Inster). libhudshim.so wraps write() inside micommanager_userspace and drops only
-# AppNavi's nav frames while /run/om_hud_own is fresh (< 3 s). Loaded via a brief bind mount over
-# $DLT during `systemctl restart dbus-com.lge.car.micom.service`, then immediately unmounted so no
-# other process loads it and zero permanent mounts remain.
-# Off by default: restarting dbus-com.lge.car.micom.service at runtime cascades Requires= stops to
-# ApplicationLauncher, AudioManager, and carplay_mdnsd. Opt-in only via $OM/iap2/hudshim_on or
-# stick iap2_hudshim_on (override off: $OM/iap2/nohudshim / iap2_nohudshim; kill switch: $R/hudshim.off).
+# AppNavi's nav frames while /run/om_hud_own is fresh (< 3 s).
+# Runtime `systemctl restart dbus-com.lge.car.micom.service` is disabled because restarting it
+# cascades Requires= stops to ApplicationLauncher, AudioManager, carplay_mdnsd, carplay_iAP2, and
+# usb-automount. If loaded via early boot, $R/hudshim.off toggles pass-through without restart.
 mm_pid(){ pidof micommanager_userspace 2>/dev/null | awk '{print $1}'; }
 hudshim_loaded(){ p=$(mm_pid); [ -n "$p" ] && [ -n "${HUDSHIM_REAL:-}" ] && grep -q "$HUDSHIM_REAL" "/proc/$p/maps" 2>/dev/null; }
 hudshim_off_reason(){
@@ -732,50 +742,32 @@ unbind_dlt(){ n=0; while umount -l "$DLT" 2>/dev/null; do n=$((n+1)); [ "$n" -ge
 hudshim_down(){
   unbind_dlt
   if hudshim_loaded; then
-    systemctl restart dbus-com.lge.car.micom.service 2>>"$LOG"
-    L "hudshim: removed (micommanager_userspace restarted stock)"
+    mkdir -p "$R" 2>/dev/null
+    : > "$R/hudshim.off"
+    chmod 644 "$R/hudshim.off" 2>/dev/null
+    chsmack -a '*' "$R/hudshim.off" 2>/dev/null || true
+    L "hudshim: pass-through enabled ($R/hudshim.off; micommanager_userspace left running to avoid systemd cascade)"
   fi
 }
 hudshim_up(){
   [ -n "${HUDSHIM_SHA:-}" ] || return 0
-  if ! hudshim_wanted; then L "hudshim: off (default; opt-in via hudshim_on)"; return 0; fi
-  if hudshim_loaded; then L "hudshim: already active in micommanager_userspace pid $(mm_pid)"; return 0; fi
-  src=""; [ -f "$(dirname "$0")/libhudshim.so" ] && src="$(dirname "$0")/libhudshim.so"
-  [ -n "$src" ] || for m in $(usb_mounts); do [ -f "$m/libhudshim.so" ] && src="$m/libhudshim.so" && break; done
-  [ -n "$src" ] || { L "hudshim: libhudshim.so not present - skipped"; return 0; }
-  s=$(sha "$src"); [ "$s" = "$HUDSHIM_SHA" ] || { L "hudshim: $src sha mismatch ($s) - skipped"; return 1; }
-  unbind_dlt
-  ds=$(sha "$DLT")
-  if [ "$ds" != "$HUDSHIM_DLT_SHA" ]; then L "hudshim: $DLT sha $ds is not the expected libdlt - skipped"; return 1; fi
-  MM=$(dirname "$HUDSHIM_REAL"); mkdir -p "$MM" 2>/dev/null
-  if [ "$(sha "$HUDSHIM_REAL")" != "$HUDSHIM_DLT_SHA" ] || [ "$(sha "$MM/libhudshim.so")" != "$HUDSHIM_SHA" ]; then
-    if ! cp "$DLT" "$HUDSHIM_REAL.new" 2>/dev/null || ! cp "$src" "$MM/libhudshim.so.new" 2>/dev/null || \
-       [ "$(sha "$HUDSHIM_REAL.new")" != "$HUDSHIM_DLT_SHA" ] || [ "$(sha "$MM/libhudshim.so.new")" != "$HUDSHIM_SHA" ]; then
-      L "hudshim: staging into $MM failed - skipped"; rm -f "$HUDSHIM_REAL.new" "$MM/libhudshim.so.new"; return 1
+  if hudshim_loaded; then
+    if hudshim_wanted; then
+      rm -f "$R/hudshim.off"
+      L "hudshim: already active in micommanager_userspace pid $(mm_pid)"
+    else
+      _hoff=$(hudshim_off_reason)
+      mkdir -p "$R" 2>/dev/null
+      : > "$R/hudshim.off"
+      chmod 644 "$R/hudshim.off" 2>/dev/null
+      chsmack -a '*' "$R/hudshim.off" 2>/dev/null || true
+      L "hudshim: loaded in pid $(mm_pid) but off (${_hoff:-default}) - pass-through via $R/hudshim.off"
     fi
-    mv -f "$HUDSHIM_REAL.new" "$HUDSHIM_REAL"; mv -f "$MM/libhudshim.so.new" "$MM/libhudshim.so"
-  fi
-  chmod 755 "$MM" "$HUDSHIM_REAL" "$MM/libhudshim.so"; chsmack -a '_' "$MM" "$HUDSHIM_REAL" "$MM/libhudshim.so" 2>/dev/null
-  rm -f "$R/hudshim.off"; : > "$HUDSHIMLOG"; chmod 666 "$HUDSHIMLOG"; chsmack -a '*' "$HUDSHIMLOG" 2>/dev/null
-  old=$(mm_pid)
-  mount --bind "$MM/libhudshim.so" "$DLT" 2>>"$LOG" || { L "hudshim: bind FAILED - skipped"; return 1; }
-  systemctl restart dbus-com.lge.car.micom.service 2>>"$LOG"
-  ok=""; i=0
-  while [ $i -lt 30 ]; do
-    p=$(mm_pid)
-    if [ -n "$p" ] && [ "$p" != "$old" ] && grep -q "$HUDSHIM_REAL" "/proc/$p/maps" 2>/dev/null; then
-      ok=$p; break
-    fi
-    sleep 0.5; i=$((i+1))
-  done
-  unbind_dlt
-  if [ -n "$ok" ]; then
-    L "hudshim: ON - micommanager_userspace pid $ok filters AppNavi frames while CarPlay guides (bind unmounted)"
     return 0
   fi
-  L "hudshim: micommanager_userspace did not map shim in 15 s (pid '$(mm_pid)') - restarting stock"
-  systemctl restart dbus-com.lge.car.micom.service 2>>"$LOG"
-  return 1
+  if ! hudshim_wanted; then L "hudshim: off (default; opt-in via hudshim_on)"; return 0; fi
+  L "hudshim: runtime micommanager restart disabled to avoid systemd Requires= cascade (early-boot mechanism required)"
+  return 0
 }
 hudshim_summary(){
   R_ "===== cluster TBT filter (micommanager + libhudshim.so) ====="
@@ -848,13 +840,18 @@ start_iap2bt(){
 # the patched image). After 2 the early binds are skipped, so a bad build cannot run AppProjection
 # through the launcher's 10 relaunches on every boot. A good boot or a good `on` resets it.
 BOOTC=$OM/iap2/boot.conf; BOOTAP=$OM/iap2/boot-ap.conf; TRIAL=$OM/iap2/boot.trial; BOOTLOG=$OM/iap2-bridge-boot.log
+EXTRA_MARK="# --- iap2 extra.conf (runtime, not cached in boot.conf) ---"
 boot_cache_save(){
-  awk '/^# Copy as iap2_extra.conf on the stick/{exit} {print}' "$CONF" > "$BOOTC.tmp" 2>/dev/null && mv -f "$BOOTC.tmp" "$BOOTC"
+  if awk '/^# --- iap2 extra\.conf/ || /^# Copy as iap2_extra\.conf on the stick/{exit} {print}' "$CONF" > "$BOOTC.tmp" 2>/dev/null; then
+    mv -f "$BOOTC.tmp" "$BOOTC"
+  else
+    rm -f "$BOOTC.tmp"
+  fi
   c=$(cat "$R/ap_conf" 2>/dev/null); [ -f "$c" ] && cp "$c" "$BOOTAP" 2>/dev/null
   chmod 600 "$BOOTC" "$BOOTAP" 2>/dev/null; echo 0 > "$TRIAL"
 }
-# vbtd started from the bound copy: the bind is there and its executable is the file now at $VBTD
-vbtd_patched(){ p=$(vbtd_pid); [ -n "$p" ] && [ /proc/$p/exe -ef "$VBTD" ]; }
+# vbtd is actually running the patched image (verify running exe sha, not path/inode equality)
+vbtd_patched(){ p=$(vbtd_pid); [ -n "$p" ] && [ "$(sha "/proc/$p/exe")" = "$VBTD_PATCHED_SHA" ]; }
 # The Wi-Fi driver is blacklisted for autoloading; the OEM Wi-Fi manager loads it like this, but only
 # once /tmp/no_unece exists (some time into the boot) - we do not wait for that.
 load_wifi(){
@@ -990,13 +987,32 @@ case "$(basename "$0")" in *off*) MODE=off ;; *status*) MODE=status ;; *wired*) 
 LOG=$OM/iap2-bridge-$MODE.log     # one log per mode, so `off` never overwrites the status capture
 case "$MODE" in apkeeper|dltkeeper|chanmon|boot|bootrun) ;; *) mark RUNNING "mode $MODE - wait for $NAME.DONE before the next step" ;; esac
 
-# extra iap2bt settings for the boot path (persistent or stick), e.g. hud_tty=/dev/ttyS1
+# extra iap2bt settings for the runtime config (persistent or stick), e.g. hud_tty=/dev/ttyS1
 append_extra_boot(){
-  sed -i '/^# Copy as iap2_extra.conf on the stick/,$d' "$CONF" 2>/dev/null   # never stack extra.conf copies
-  [ -f "$OM/iap2/extra.conf" ] && { tr -d '\r' < "$OM/iap2/extra.conf" >> "$CONF"; L "appended /rw_data/om/iap2/extra.conf (boot)"; }
-  for m in $(usb_mounts); do
-    [ -f "$m/iap2_extra.conf" ] && { tr -d '\r' < "$m/iap2_extra.conf" >> "$CONF"; L "appended iap2_extra.conf (boot)"; }
-  done
+  if [ -f "$CONF" ]; then
+    if awk '/^# --- iap2 extra\.conf/ || /^# Copy as iap2_extra\.conf on the stick/{exit} {print}' "$CONF" > "$CONF.tmp" 2>/dev/null; then
+      mv -f "$CONF.tmp" "$CONF"
+    else
+      rm -f "$CONF.tmp"
+    fi
+  fi
+  _has_extra=0
+  [ -f "$OM/iap2/extra.conf" ] && _has_extra=1
+  for m in $(usb_mounts); do [ -f "$m/iap2_extra.conf" ] && _has_extra=1; done
+  if [ "$_has_extra" -eq 1 ]; then
+    printf '%s\n' "$EXTRA_MARK" >> "$CONF"
+    if [ -f "$OM/iap2/extra.conf" ]; then
+      tr -d '\r' < "$OM/iap2/extra.conf" | awk '{print}' >> "$CONF"
+      L "appended /rw_data/om/iap2/extra.conf (${1:-boot})"
+    fi
+    for m in $(usb_mounts); do
+      if [ -f "$m/iap2_extra.conf" ]; then
+        tr -d '\r' < "$m/iap2_extra.conf" | awk '{print}' >> "$CONF"
+        L "appended iap2_extra.conf (${1:-boot}): $(tr -d '\r' < "$m/iap2_extra.conf" | tr '\n' ' ')"
+      fi
+    done
+  fi
+  chmod 600 "$CONF" 2>/dev/null || true
 }
 
 case "$MODE" in
@@ -1172,13 +1188,10 @@ on)
   [ -n "$RX" ] && L "receiver: port 7000 listened on by $RX" || L "nothing listens on port 7000 after 30 s - the bridge keeps asking"
   PORTS=7000
   write_conf
-  # a good start is what the next boot starts from (start at boot) - before the stick's extras
+  # a good start is what the next boot starts from (start at boot) - before extras
   ap_on_air && boot_cache_save
-  # extra bridge settings from the stick (e.g. link_max_packet=4096), one key=value per line
-  for m in $(usb_mounts); do
-    [ -f "$m/iap2_extra.conf" ] && { tr -d '\r' < "$m/iap2_extra.conf" >> "$CONF"; L "appended iap2_extra.conf: $(tr -d '\r' < "$m/iap2_extra.conf" | tr '\n' ' ')"; }
-  done
-  chmod 600 "$CONF"
+  # extra bridge settings (persistent or stick, e.g. link_max_packet=4096, hud_tty=/dev/ttyS1)
+  append_extra_boot on
   L "bridge config: ssid='$AP_SSID' channel=$CH airplay_ports=$PORTS"
   dhcp_up
   R_ "===== MFi self-test (read-only) ====="; "$B/iap2bt" mfi-test "$CONF" >> "$LOG" 2>&1

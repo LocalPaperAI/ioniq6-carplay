@@ -66,6 +66,7 @@ if [ -f "$V/payload.sh" ] && ! cmp -s "$V/payload.sh" "$SRC/payload.sh"; then
 	cp -p "$V/payload.sh" "$V/payload.sh.before-carplay"
 	echo "backed up payload.sh -> payload.sh.before-carplay"
 fi
+rm -rf "$V/iap2" "$V/scripts"
 cp -R "$SRC"/. "$V"/
 clear_markers
 : > "$V/deploy"

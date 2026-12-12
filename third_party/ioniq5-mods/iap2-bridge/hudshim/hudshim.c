@@ -75,10 +75,14 @@ static int st_path(const char *p, struct stat *st) { return (int)syscall(SYS_sta
 static int st_fd(int fd, struct stat *st) { return (int)syscall(SYS_fstat, fd, st); }
 
 static ssize_t raw_write(int fd, const void *b, size_t n) {
-    if (!real_write)
-        real_write = (write_fn)dlsym(RTLD_NEXT, "write");
-    if (real_write)
-        return real_write(fd, b, n);
+    write_fn fn = __atomic_load_n(&real_write, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        fn = (write_fn)dlsym(RTLD_NEXT, "write");
+        if (fn)
+            __atomic_store_n(&real_write, fn, __ATOMIC_RELEASE);
+    }
+    if (fn)
+        return fn(fd, b, n);
     return syscall(SYS_write, fd, b, n);
 }
 
@@ -225,42 +229,50 @@ EXPORT ssize_t write(int fd, const void *buf, size_t n) {
     struct stat st;
     if (st_fd(fd, &st) != 0 || !S_ISCHR(st.st_mode) || st.st_rdev != tty_rdev)
         return raw_write(fd, buf, n);
-    if (shown < SHOW_WRITES) {
-        shown++;
+    if (__atomic_load_n(&shown, __ATOMIC_RELAXED) < SHOW_WRITES &&
+        __atomic_fetch_add(&shown, 1u, __ATOMIC_RELAXED) < SHOW_WRITES)
         hexlog("uart write", b, n);
-    }
     uint8_t out[MAX_BUF];
     size_t out_n = 0;
     int left_out = hudshim_filter(b, n, 0, out, &out_n);
     if (left_out < 0) {
-        if (unparsed++ < 10)
+        if (__atomic_load_n(&unparsed, __ATOMIC_RELAXED) < 10 &&
+            __atomic_fetch_add(&unparsed, 1u, __ATOMIC_RELAXED) < 10)
             hexlog("not whole micom frames, written as is:", b, n);
         return raw_write(fd, buf, n);
     }
     /* any nav frame at all? only then look at the flag */
     size_t ends[MAX_BUF / 5], k = frames(b, n, ends, sizeof ends / sizeof *ends), start = 0;
-    int nav = 0;
-    for (size_t i = 0; i < k && !nav; start = ends[i++])
-        nav = nav_frame(b + start, ends[i] - start);
-    if (!nav)
+    const uint8_t *first_nav = NULL;
+    for (size_t i = 0; i < k; start = ends[i++]) {
+        if (nav_frame(b + start, ends[i] - start)) {
+            first_nav = b + start;
+            break;
+        }
+    }
+    if (!first_nav)
         return raw_write(fd, buf, n);
     int own = owned();
-    if (own != (int)owned_now) {
-        owned_now = (unsigned)own;
+    unsigned prev_own = __atomic_exchange_n(&owned_now, (unsigned)own, __ATOMIC_ACQ_REL);
+    if (own != (int)prev_own) {
         lg(own ? "CarPlay guides: the built-in nav's cluster frames are left out"
                : "CarPlay stopped guiding: the built-in nav's cluster frames go through again");
     }
     if (!own) {
-        passed++;
+        __atomic_add_fetch(&passed, 1ul, __ATOMIC_RELAXED);
         return raw_write(fd, buf, n);
     }
     left_out = hudshim_filter(b, n, 1, out, &out_n);
-    if (dropped++ < 20)
-        lg("left out %d nav frame(s) of 0x%02x%02x (%zu bytes written of %zu)", left_out, b[4], b[5], out_n, n);
+    if (__atomic_fetch_add(&dropped, 1ul, __ATOMIC_RELAXED) < 20)
+        lg("left out %d nav frame(s) of 0x%02x%02x (%zu bytes written of %zu)",
+           left_out, first_nav[4], first_nav[5], out_n, n);
     time_t now = time(NULL);
-    if (now - last_summary >= 60) {
-        last_summary = now;
-        lg("%lu nav write(s) left out so far, %lu passed while CarPlay was not guiding", dropped, passed);
+    time_t prev_sum = __atomic_load_n(&last_summary, __ATOMIC_RELAXED);
+    if (now - prev_sum >= 60 &&
+        __atomic_compare_exchange_n(&last_summary, &prev_sum, now, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+        unsigned long d_total = __atomic_load_n(&dropped, __ATOMIC_RELAXED);
+        unsigned long p_total = __atomic_load_n(&passed, __ATOMIC_RELAXED);
+        lg("%lu nav write(s) left out so far, %lu passed while CarPlay was not guiding", d_total, p_total);
     }
     if (out_n && write_all(fd, out, out_n) < 0)
         return -1;

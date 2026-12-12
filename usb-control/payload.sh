@@ -324,7 +324,8 @@ if [ -f "$usb_root/uninstall" ]; then
 	rm -f /etc/systemd/system/multi-user.target.wants/om-iap2-boot.service
 	rm -f /etc/systemd/system/om-iap2-boot.service
 	systemctl daemon-reload 2>/dev/null || true
-	rm -rf /rw_data/om/iap2 /rw_data/om/b /rw_data/om/mm
+	umount -l /app/lib/libCarPlayAppFramework.so 2>/dev/null || true
+	rm -rf /rw_data/om/iap2 /rw_data/om/a /rw_data/om/b /rw_data/om/mm
 	mv "$usb_root/uninstall" "$usb_root/uninstall.done" 2>/dev/null
 	log "uninstall: boot unit + autostart + bundle removed - rebooting to stock"
 	reboot_hu
@@ -344,22 +345,47 @@ if [ -f "$usb_root/deploy" ] && [ -d "$usb_root/iap2" ]; then
 	fi
 	log "deploy: preflight OK (INSTALL.log)"
 
-	# Verify bundle integrity if SHA256SUMS was placed at the stick root.
-	if [ -f "$usb_root/SHA256SUMS" ] && command -v sha256sum >/dev/null 2>&1; then
-		if ! ( cd "$usb_root" && grep ' iap2/' SHA256SUMS | sha256sum -c - >> "$usb_root/INSTALL.log" 2>&1 ); then
-			log "deploy: SHA256SUMS verification FAILED - unit untouched (see INSTALL.log)"
+	# Verify bundle integrity (fail closed: SHA256SUMS must exist and list iap2/ entries).
+	if [ ! -f "$usb_root/SHA256SUMS" ]; then
+		log "deploy: REFUSED - missing SHA256SUMS on the stick (fail-closed)"
+		exit 1
+	fi
+	if ! command -v sha256sum >/dev/null 2>&1; then
+		log "deploy: REFUSED - missing sha256sum on unit (fail-closed)"
+		exit 1
+	fi
+	grep ' iap2/' "$usb_root/SHA256SUMS" > /tmp/iap2.sums 2>/dev/null || true
+	if [ ! -s /tmp/iap2.sums ]; then
+		rm -f /tmp/iap2.sums
+		log "deploy: REFUSED - no iap2/ entries in SHA256SUMS (fail-closed)"
+		exit 1
+	fi
+	if ! ( cd "$usb_root" && sha256sum -c /tmp/iap2.sums >> "$usb_root/INSTALL.log" 2>&1 ); then
+		rm -f /tmp/iap2.sums
+		log "deploy: SHA256SUMS verification FAILED - unit untouched (see INSTALL.log)"
+		exit 1
+	fi
+	rm -f /tmp/iap2.sums
+	log "deploy: SHA256SUMS verified"
+
+	for f in iap2_bridge.sh iap2bt libcpaac.so; do
+		if [ ! -f "$usb_root/iap2/$f" ]; then
+			log "deploy: missing required $f - aborting"
 			exit 1
 		fi
-		log "deploy: SHA256SUMS verified"
-	fi
-
-	mkdir -p /rw_data/om/iap2
+	done
+	mkdir -p /rw_data/om/iap2 || { log "deploy: FAILED creating /rw_data/om/iap2 - aborting"; exit 1; }
+	chsmack -a '_' /rw_data/om /rw_data/om/iap2 2>/dev/null || true
+	rm -f /rw_data/om/iap2/hudshim_on
 	for f in iap2_bridge.sh iap2bt libcpaac.so libhudshim.so; do
-		if [ -f "$usb_root/iap2/$f" ]; then
-			cp "$usb_root/iap2/$f" "/rw_data/om/iap2/$f.new" && chmod 755 "/rw_data/om/iap2/$f.new" && mv -f "/rw_data/om/iap2/$f.new" "/rw_data/om/iap2/$f" && log "deployed $f"
-		else
-			log "deploy: missing $f"
+		[ -f "$usb_root/iap2/$f" ] || continue
+		if ! ( cp "$usb_root/iap2/$f" "/rw_data/om/iap2/$f.new" && chmod 755 "/rw_data/om/iap2/$f.new" && mv -f "/rw_data/om/iap2/$f.new" "/rw_data/om/iap2/$f" ); then
+			rm -f "/rw_data/om/iap2/$f.new"
+			log "deploy: FAILED copying $f - aborting"
+			exit 1
 		fi
+		chsmack -a '_' "/rw_data/om/iap2/$f" 2>/dev/null || true
+		log "deployed $f"
 	done
 	for f in display.conf margin.conf alsa.conf extra.conf sniff nosniff diag chanim_off lane_default smooth.conf delay.conf nohudshim; do
 		[ -f "$usb_root/iap2/$f" ] || continue
@@ -367,22 +393,34 @@ if [ -f "$usb_root/deploy" ] && [ -d "$usb_root/iap2" ]; then
 			log "deploy: iap2/display.conf is empty - keeping the unit's override (clear-display removes it)"
 			continue
 		fi
-		cp "$usb_root/iap2/$f" "/rw_data/om/iap2/$f"
+		if ! cp "$usb_root/iap2/$f" "/rw_data/om/iap2/$f"; then
+			log "deploy: FAILED copying $f - aborting"
+			exit 1
+		fi
 		open_smack "/rw_data/om/iap2/$f"
 		log "installed $f"
 	done
-	if [ -f "$usb_root/sniff-on" ]; then : > /rw_data/om/iap2/sniff; rm -f /rw_data/om/iap2/nosniff; mv "$usb_root/sniff-on" "$usb_root/sniff-on.done"; log "sniff-on with deploy"; fi
-	if [ -f "$usb_root/sniff-off" ]; then rm -f /rw_data/om/iap2/sniff; : > /rw_data/om/iap2/nosniff; mv "$usb_root/sniff-off" "$usb_root/sniff-off.done"; log "sniff-off with deploy"; fi
-	if [ -f "$usb_root/wiredboot" ]; then : > /rw_data/om/iap2/wiredboot; mv "$usb_root/wiredboot" "$usb_root/wiredboot.done" 2>/dev/null; log "wiredboot flag set (deploy)"; fi
+	if [ -f "$usb_root/sniff-on" ]; then : > /rw_data/om/iap2/sniff; open_smack /rw_data/om/iap2/sniff; rm -f /rw_data/om/iap2/nosniff; mv "$usb_root/sniff-on" "$usb_root/sniff-on.done"; log "sniff-on with deploy"; fi
+	if [ -f "$usb_root/sniff-off" ]; then rm -f /rw_data/om/iap2/sniff; : > /rw_data/om/iap2/nosniff; open_smack /rw_data/om/iap2/nosniff; mv "$usb_root/sniff-off" "$usb_root/sniff-off.done"; log "sniff-off with deploy"; fi
+	if [ -f "$usb_root/wiredboot" ]; then : > /rw_data/om/iap2/wiredboot; open_smack /rw_data/om/iap2/wiredboot; mv "$usb_root/wiredboot" "$usb_root/wiredboot.done" 2>/dev/null; log "wiredboot flag set (deploy)"; fi
 	if [ -f "$usb_root/wireless" ]; then rm -f /rw_data/om/iap2/wiredboot; mv "$usb_root/wireless" "$usb_root/wireless.done" 2>/dev/null; log "wiredboot flag removed (deploy)"; fi
 	if [ -f "$usb_root/iap2/om-iap2-boot.service" ]; then
-		mount -o remount,rw / 2>/dev/null || true
-		mkdir -p /etc/systemd/system/multi-user.target.wants
-		cp "$usb_root/iap2/om-iap2-boot.service" /etc/systemd/system/om-iap2-boot.service
-		ln -sf ../om-iap2-boot.service /etc/systemd/system/multi-user.target.wants/om-iap2-boot.service
+		if ! mount -o remount,rw / 2>/dev/null; then
+			log "deploy: warning - mount -o remount,rw / failed"
+		fi
+		if ! mkdir -p /etc/systemd/system/multi-user.target.wants || \
+		   ! cp "$usb_root/iap2/om-iap2-boot.service" /etc/systemd/system/om-iap2-boot.service || \
+		   ! ln -sf ../om-iap2-boot.service /etc/systemd/system/multi-user.target.wants/om-iap2-boot.service; then
+			log "deploy: FAILED installing om-iap2-boot.service - aborting"
+			exit 1
+		fi
+		chsmack -a '_' /etc/systemd/system/om-iap2-boot.service 2>/dev/null || true
 		systemctl daemon-reload 2>/dev/null || true
-		: > /rw_data/om/iap2/autostart
-		echo 0 > /rw_data/om/iap2/boot.trial
+		if ! : > /rw_data/om/iap2/autostart || ! echo 0 > /rw_data/om/iap2/boot.trial; then
+			log "deploy: FAILED writing autostart/boot.trial - aborting"
+			exit 1
+		fi
+		chsmack -a '_' /rw_data/om/iap2/autostart /rw_data/om/iap2/boot.trial 2>/dev/null || true
 		log "boot unit installed + autostart on (trial 0)"
 	fi
 	mv "$usb_root/deploy" "$usb_root/deploy.done" 2>/dev/null

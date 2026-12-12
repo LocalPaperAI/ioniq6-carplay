@@ -1987,6 +1987,7 @@ static void playout_line(const void *s, uint32_t rate, double now)
 	pthread_mutex_lock(&D.mu);
 	double dmax = D.max, davg = D.n ? D.sum / D.n : 0;
 	uint32_t dn = D.n;
+	int dtid = D.tid;
 	D.n = 0, D.sum = D.max = 0;
 	pthread_mutex_unlock(&D.mu);
 	double k = 1000.0 / rate;
@@ -2017,7 +2018,7 @@ static void playout_line(const void *s, uint32_t rate, double now)
 	if (P.sm_n || P.sm_resync)
 		L("playout (102): smoothed %u reads (%+.1f ms net), %u resyncs", P.sm_n, P.sm_sum, P.sm_resync);
 	P.glitches = gl;
-	if (D.tid) L("playout (102): decode ran on tid %d (last window)", D.tid);
+	if (dtid) L("playout (102): decode ran on tid %d (last window)", dtid);
 	P.t0 = now, P.reads = P.short_reads = P.jumps = P.win_frames = 0, P.sm_n = P.sm_resync = 0, P.sm_sum = 0, P.margin_sum = 0;
 	P.gap_min = 1e9, P.gap_max = 0, P.margin_min = INT32_MAX, P.margin_max = INT32_MIN;
 }
@@ -2175,7 +2176,7 @@ static void verbose_airplay_logs(void)
  *     NowPlayingUpdate, 0x5687 FileTransferUpdate artwork) with app_handle patched at 0x3C. */
 static int g_iap2_fd = -1;
 static unsigned long g_iap2_msgs;
-static volatile unsigned g_np_gen;
+static unsigned g_np_gen;
 
 static uint32_t np_le32(const uint8_t *p)
 {
@@ -2191,15 +2192,49 @@ static void np_put_le32(uint8_t *p, uint32_t v)
 static int np_read_full(int fd, void *buf, size_t n)
 {
 	uint8_t *p = (uint8_t *)buf;
+	double deadline = mono_ms() + 1500.0;
 	while (n > 0) {
 		ssize_t r = read(fd, p, n);
-		if (r < 0) {
-			if (errno == EINTR) continue;
+		if (r > 0) {
+			p += (size_t)r;
+			n -= (size_t)r;
+			deadline = mono_ms() + 1500.0;
+			continue;
+		}
+		if (r == 0) {
+			L("iap2sock: cpnp.down EOF (%zu bytes remaining)", n);
 			return -1;
 		}
-		if (r == 0) return -1;
-		p += (size_t)r;
-		n -= (size_t)r;
+		if (errno == EINTR) continue;
+		if (errno != EAGAIN && errno != EWOULDBLOCK) {
+			L("iap2sock: cpnp.down read error errno=%d (%zu bytes remaining)", errno, n);
+			return -1;
+		}
+		double rem = deadline - mono_ms();
+		int wait_ms = rem > 0.0 ? (int)(rem + 0.999) : 0;
+		if (wait_ms <= 0) {
+			L("iap2sock: cpnp.down read timeout (%zu bytes remaining)", n);
+			return -1;
+		}
+		struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
+		int pr = poll(&pfd, 1, wait_ms);
+		if (pr < 0) {
+			if (errno == EINTR) continue;
+			L("iap2sock: cpnp.down poll error errno=%d (%zu bytes remaining)", errno, n);
+			return -1;
+		}
+		if (pr == 0) {
+			L("iap2sock: cpnp.down read timeout (%zu bytes remaining)", n);
+			return -1;
+		}
+		if (pfd.revents & (POLLERR | POLLNVAL)) {
+			L("iap2sock: cpnp.down poll revents=0x%x (%zu bytes remaining)", pfd.revents, n);
+			return -1;
+		}
+		if (!(pfd.revents & (POLLIN | POLLHUP))) {
+			L("iap2sock: cpnp.down unexpected poll revents=0x%x (%zu bytes remaining)", pfd.revents, n);
+			return -1;
+		}
 	}
 	return 0;
 }
@@ -2234,8 +2269,8 @@ static void *np_proxy_thread(void *arg)
 	int have_handle = 0, dropped_early = 0;
 	unsigned long injected = 0;
 
-	while (rbuf && p->gen == g_np_gen) {
-		struct pollfd pf[3];
+	while (rbuf && p->gen == __atomic_load_n(&g_np_gen, __ATOMIC_ACQUIRE)) {
+		struct pollfd pf[3] = {0};
 		pf[0].fd = p->cli_fd;
 		pf[0].events = POLLIN;
 		pf[1].fd = p->real_fd;
@@ -2249,7 +2284,7 @@ static void *np_proxy_thread(void *arg)
 			if (errno == EINTR) continue;
 			break;
 		}
-		if (p->gen != g_np_gen) break;
+		if (p->gen != __atomic_load_n(&g_np_gen, __ATOMIC_ACQUIRE)) break;
 
 		if (pf[0].revents & (POLLIN | POLLHUP | POLLERR)) {
 			ssize_t n = recv(p->cli_fd, rbuf, 65536, 0);
@@ -2280,7 +2315,13 @@ static void *np_proxy_thread(void *arg)
 			}
 		}
 
-		if (p->np_fd >= 0 && (pf[2].revents & POLLIN)) {
+		if (p->np_fd >= 0 && (pf[2].revents & (POLLIN | POLLERR | POLLNVAL))) {
+			if (!(pf[2].revents & POLLIN)) {
+				L("iap2sock: cpnp.down poll revents=0x%x - closing FIFO", pf[2].revents);
+				close(p->np_fd);
+				p->np_fd = -1;
+				continue;
+			}
 			uint8_t hdr[4];
 			if (np_read_full(p->np_fd, hdr, 4) < 0) {
 				close(p->np_fd);
@@ -2296,7 +2337,13 @@ static void *np_proxy_thread(void *arg)
 				continue;
 			}
 			uint8_t *tbuf = malloc(tlen);
-			if (!tbuf || np_read_full(p->np_fd, tbuf, tlen) < 0) {
+			if (!tbuf) {
+				L("iap2sock: cpnp.down malloc(%u) failed - closing FIFO", tlen);
+				close(p->np_fd);
+				p->np_fd = -1;
+				continue;
+			}
+			if (np_read_full(p->np_fd, tbuf, tlen) < 0) {
 				free(tbuf);
 				close(p->np_fd);
 				p->np_fd = -1;
@@ -2354,20 +2401,46 @@ EXPORT int connect(int fd, const struct sockaddr *addr, socklen_t len)
 		    memcmp(u->sun_path, "/tmp/iAp2Socket", 15) == 0) {
 			if (!disabled() && access(NP_DOWN, F_OK) == 0) {
 				int sv[2] = {-1, -1};
-				int np_fd = open(NP_DOWN, O_RDWR | O_CLOEXEC);
+				int np_fd = open(NP_DOWN, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+				if (np_fd >= 0) {
+					uint8_t drain[4096];
+					size_t drained = 0;
+					while (drained < 4u * 1024u * 1024u) {
+						ssize_t dr = read(np_fd, drain, sizeof drain);
+						if (dr > 0) {
+							drained += (size_t)dr;
+							continue;
+						}
+						if (dr < 0 && errno == EINTR) continue;
+						break;
+					}
+					if (drained > 0)
+						L("iap2sock: drained %zu stale byte(s) from %s%s",
+						  drained, NP_DOWN, drained >= 4u * 1024u * 1024u ? " (cap reached)" : "");
+				}
 				if (np_fd >= 0 && socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) == 0) {
 					int real_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 					if (real_fd >= 0 && real(real_fd, addr, len) != 0) {
 						close(real_fd);
 						real_fd = -1;
 					}
+					int orig_fl = fcntl(fd, F_GETFL);
+					int orig_fd = fcntl(fd, F_GETFD);
 					struct np_proxy *p = calloc(1, sizeof *p);
 					if (p && dup2(sv[0], fd) >= 0) {
-						close(sv[0]);
+						if (sv[0] != fd) close(sv[0]);
+						if (orig_fl >= 0 && (orig_fl & O_NONBLOCK)) {
+							int fl = fcntl(fd, F_GETFL);
+							if (fl >= 0) (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+						}
+						if (orig_fd >= 0 && (orig_fd & FD_CLOEXEC)) {
+							int fdf = fcntl(fd, F_GETFD);
+							if (fdf >= 0) (void)fcntl(fd, F_SETFD, fdf | FD_CLOEXEC);
+						}
 						p->cli_fd = sv[1];
 						p->real_fd = real_fd;
 						p->np_fd = np_fd;
-						p->gen = ++g_np_gen;
+						p->gen = __atomic_add_fetch(&g_np_gen, 1u, __ATOMIC_ACQ_REL);
 						pthread_attr_t attr;
 						pthread_attr_init(&attr);
 						pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
@@ -2375,7 +2448,7 @@ EXPORT int connect(int fd, const struct sockaddr *addr, socklen_t len)
 						int rc = pthread_create(&th, &attr, np_proxy_thread, p);
 						pthread_attr_destroy(&attr);
 						if (rc == 0) {
-							g_iap2_fd = fd;
+							__atomic_store_n(&g_iap2_fd, fd, __ATOMIC_RELEASE);
 							L("iap2sock: proxy active on fd=%d (upstream=%s, fifo=%s)",
 							  fd, real_fd >= 0 ? "connected" : "none", NP_DOWN);
 							return 0;
@@ -2395,7 +2468,7 @@ EXPORT int connect(int fd, const struct sockaddr *addr, socklen_t len)
 				}
 				if (np_fd >= 0) close(np_fd);
 			}
-			g_iap2_fd = fd;
+			__atomic_store_n(&g_iap2_fd, fd, __ATOMIC_RELEASE);
 			L("iap2sock: connect fd=%d", fd);
 		}
 	}
@@ -2408,13 +2481,17 @@ EXPORT ssize_t send(int fd, const void *buf, size_t n, int flags)
 	if (!real) real = (SendFn)next("send");
 	if (!real) return -1;
 	ssize_t r = real(fd, buf, n, flags);
-	if (fd >= 0 && fd == g_iap2_fd) {
+	if (fd >= 0 && fd == __atomic_load_n(&g_iap2_fd, __ATOMIC_ACQUIRE)) {
+		int saved_errno = errno;
 		if (r < 0 && (errno == EBADF || errno == ENOTSOCK || errno == EPIPE || errno == ECONNRESET)) {
-			g_iap2_fd = -1;
-		} else if (buf && n) {
-			if (g_iap2_msgs < CPAAC_IAP2_LOG_MAX) hexlog("iap2sock tx", buf, n);
-			g_iap2_msgs++;
+			int expected = fd;
+			__atomic_compare_exchange_n(&g_iap2_fd, &expected, -1, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+		} else if (r > 0 && buf) {
+			if (__atomic_load_n(&g_iap2_msgs, __ATOMIC_RELAXED) < (unsigned long)CPAAC_IAP2_LOG_MAX &&
+			    __atomic_add_fetch(&g_iap2_msgs, 1ul, __ATOMIC_RELAXED) <= (unsigned long)CPAAC_IAP2_LOG_MAX)
+				hexlog("iap2sock tx", buf, (size_t)r);
 		}
+		errno = saved_errno;
 	}
 	return r;
 }
@@ -2425,13 +2502,17 @@ EXPORT ssize_t recv(int fd, void *buf, size_t n, int flags)
 	if (!real) real = (RecvFn)next("recv");
 	if (!real) return -1;
 	ssize_t r = real(fd, buf, n, flags);
-	if (fd >= 0 && fd == g_iap2_fd) {
+	if (fd >= 0 && fd == __atomic_load_n(&g_iap2_fd, __ATOMIC_ACQUIRE)) {
+		int saved_errno = errno;
 		if (r == 0 || (r < 0 && (errno == EBADF || errno == ENOTSOCK || errno == ECONNRESET))) {
-			g_iap2_fd = -1;
+			int expected = fd;
+			__atomic_compare_exchange_n(&g_iap2_fd, &expected, -1, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
 		} else if (r > 0) {
-			if (g_iap2_msgs < CPAAC_IAP2_LOG_MAX) hexlog("iap2sock rx", buf, (size_t)r);
-			g_iap2_msgs++;
+			if (__atomic_load_n(&g_iap2_msgs, __ATOMIC_RELAXED) < (unsigned long)CPAAC_IAP2_LOG_MAX &&
+			    __atomic_add_fetch(&g_iap2_msgs, 1ul, __ATOMIC_RELAXED) <= (unsigned long)CPAAC_IAP2_LOG_MAX)
+				hexlog("iap2sock rx", buf, (size_t)r);
 		}
+		errno = saved_errno;
 	}
 	return r;
 }

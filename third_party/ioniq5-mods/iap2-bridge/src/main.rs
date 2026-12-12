@@ -593,7 +593,7 @@ async fn run(c: conf::Conf) {
     let tun_link = LinkConfig { max_outstanding: 4, control_version: 2, zero_ack: true, ..Default::default() };
     let (tun_tx, mut tun_rx) = mpsc::unbounded_channel::<tunnel::Up>();
     let (tev_tx, mut tev_rx) = mpsc::channel::<BringupEvent>(64);
-    let mut tun_down: Option<mpsc::UnboundedSender<Vec<u8>>> = None;
+    let mut tun_down: Option<mpsc::Sender<Vec<u8>>> = None;
     if std::path::Path::new(&c.tunnel_up).exists() && std::path::Path::new(&c.tunnel_down).exists() {
         match (tunnel::spawn_reader(&c.tunnel_up, tun_tx), tunnel::spawn_writer(&c.tunnel_down)) {
             (Ok(()), Ok(down)) => {
@@ -775,9 +775,21 @@ async fn run(c: conf::Conf) {
                     });
                     tokio::spawn(async move {
                         let mut buf = vec![0u8; 65536];
+                        let mut drops = 0u64;
                         while let Ok(n) = rd.read(&mut buf).await {
-                            if n == 0 || down.send(buf[..n].to_vec()).is_err() {
+                            if n == 0 {
                                 break;
+                            }
+                            let pkt = buf[..n].to_vec();
+                            match tokio::time::timeout(Duration::from_millis(250), down.send(pkt)).await {
+                                Ok(Ok(())) => {}
+                                Ok(Err(_)) => break,
+                                Err(_) => {
+                                    drops += 1;
+                                    if drops == 1 || drops % 100 == 0 {
+                                        log!("tunnel: cptun.down stalled/full, dropped {drops} packet(s)");
+                                    }
+                                }
                             }
                         }
                     });

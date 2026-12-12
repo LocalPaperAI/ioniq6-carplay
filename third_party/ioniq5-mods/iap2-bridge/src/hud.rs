@@ -34,6 +34,8 @@ use iap2_csm::messages::route_guidance::{
 use crate::log;
 
 const NEAR_M: u32 = 400; // the built-in nav switches from the far form to the turn arrow here
+const NEAR_EXIT_M: u32 = 450; // hysteresis: return to far form only past 450 m
+const HUD_QUEUE_CAP: usize = 32;
 const REFRESH: Duration = Duration::from_secs(1);
 /// 0x4CC/0x4E8 again this often: while CarPlay navigates, the head unit's own nav still sends
 /// "no guidance" (`08 00 00 <heading>`) on every heading change (31 times in 3 min, car 2026-11-29),
@@ -311,13 +313,13 @@ fn be(v: u32) -> [u8; 2] {
 }
 
 /// The approach bar: 90 at 400 m down to 10, as the built-in nav draws it; 0 farther out.
-fn bar(dist: u32) -> u8 {
-    if dist > NEAR_M { 0 } else { (dist.div_ceil(40) * 10).clamp(10, 90) as u8 }
+fn bar(dist: u32, near: bool) -> u8 {
+    if !near { 0 } else { (dist.div_ceil(40) * 10).clamp(10, 90) as u8 }
 }
 
 /// 2D/Inster approach bar on 0x123 byte 7: ceil(m * 100 / 400) when near, 0 when far.
-fn bar_2d(dist: u32) -> u8 {
-    if dist > NEAR_M { 0 } else if dist == 0 { 1 } else { (dist * 100).div_ceil(NEAR_M).clamp(1, 100) as u8 }
+fn bar_2d(dist: u32, near: bool) -> u8 {
+    if !near { 0 } else if dist == 0 { 1 } else { (dist * 100).div_ceil(NEAR_M).clamp(1, 100) as u8 }
 }
 
 #[derive(Default, Clone, PartialEq, Debug)]
@@ -340,12 +342,14 @@ struct Route {
     dest: Option<String>,
     lane_index: Option<u16>,
     lanes_shown: bool,
+    near: bool,
     maneuvers: BTreeMap<u16, RouteGuidanceManeuverUpdate>,
     lanes: BTreeMap<u16, LaneGuidanceInformation>,
 }
 
 pub struct Hud {
-    out: Option<mpsc::Sender<Vec<Out>>>,
+    out: Option<mpsc::SyncSender<Vec<Out>>>,
+    out_drops: u64,
     pub profile: Profile,
     route: Route,
     tz_min: i32,
@@ -381,7 +385,7 @@ impl Hud {
 
     pub fn new_with_profile(tty: &str, profile: Profile, why: &str) -> Hud {
         let out = (!tty.is_empty()).then(|| {
-            let (tx, rx) = mpsc::channel::<Vec<Out>>();
+            let (tx, rx) = mpsc::sync_channel::<Vec<Out>>(HUD_QUEUE_CAP);
             let path = tty.to_string();
             std::thread::spawn(move || writer(&path, rx));
             tx
@@ -394,6 +398,7 @@ impl Hud {
         );
         Hud {
             out,
+            out_drops: 0,
             profile,
             route: Route::default(),
             tz_min: 0,
@@ -486,6 +491,14 @@ impl Hud {
             r.current = list.chunks_exact(2).map(|b| u16::from_be_bytes([b[0], b[1]])).collect();
         }
         r.dist_to_maneuver = m.distance_to_maneuver.or(r.dist_to_maneuver);
+        if before.1 != r.current {
+            r.near = false;
+        }
+        if let Some(d) = r.dist_to_maneuver {
+            r.near = if r.near { d <= NEAR_EXIT_M } else { d <= NEAR_M };
+        } else {
+            r.near = false;
+        }
         r.dist_remaining = m.distance_remaining.or(r.dist_remaining);
         r.time_remaining = m.time_remaining.or(r.time_remaining);
         r.road = m.current_road_name.or(r.road.take());
@@ -604,7 +617,7 @@ impl Hud {
         let arrived = r.state == Some(2);
         let lk = if arrived { Look { code: 0x71, arrow: 0, mode: 0x71 } } else { m.map(look)? };
         let dist = if arrived { 0 } else { r.dist_to_maneuver.unwrap_or(0) };
-        let near = dist <= NEAR_M;
+        let near = arrived || r.dist_to_maneuver.map_or(true, |_| r.near);
         let arrow = if near { lk.arrow } else { 0xFF };
         let (eh, em) = match r.time_remaining {
             Some(s) => {
@@ -632,7 +645,7 @@ impl Hud {
                 let gap = |k: u16| next(k).and_then(|n| n.distance_between).unwrap_or(0);
                 let (g1, g2) = (le(gap(1)), le(gap(2)));
                 f.can.push((0x63E, [0, 0, d[0], d[1], g1[0], g1[1], g2[0], g2[1]]));
-                f.can.push((0x640, [d[0], d[1], 0, 0, 0xFF, 0xFF, 0xFF, bar(dist)]));
+                f.can.push((0x640, [d[0], d[1], 0, 0, 0xFF, 0xFF, 0xFF, bar(dist, near)]));
                 f.can.push((0x4E8, if rem < 1000 {
                     let x = le(rem);
                     [0x00, eh, em, arrow, x[0], x[1], 0x60, 0]
@@ -665,7 +678,7 @@ impl Hud {
                     [lk.code, 0, 0, lk.arrow, km[0], km[1], 0x10, tenth]
                 }));
                 // 0x123 HU_CLU_PE_07: bytes 0-2 = FF FF FF (no lane dist), byte 7 = bar %
-                f.can.push((0x123, [0xFF, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0x00, bar_2d(dist)]));
+                f.can.push((0x123, [0xFF, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0x00, bar_2d(dist, near)]));
                 // 0x1E7 HU_CLU_PE_13: [unit<<4|tenth, HH, MM, 00, dist_hi, dist_lo, 09, 00] (BE)
                 if eh != 0xFF || rem > 0 {
                     f.can.push((0x1E7, if rem < 1000 {
@@ -782,8 +795,17 @@ impl Hud {
     }
 
     fn send(&mut self, frames: Vec<Out>) {
-        if let Some(tx) = &self.out {
-            if tx.send(frames).is_err() {
+        let Some(tx) = &self.out else { return };
+        match tx.try_send(frames) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(_)) => {
+                self.out_drops = self.out_drops.saturating_add(1);
+                if self.out_drops == 1 || self.out_drops % 100 == 0 {
+                    log!("hud: UART queue full, dropped {} refresh batch(es)", self.out_drops);
+                }
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                log!("hud: UART writer disconnected");
                 self.out = None;
             }
         }
@@ -1176,5 +1198,86 @@ mod tests {
         h.on_frame(&u.encode());
         let f = h.frames().expect("current maneuver #3 must not be evicted on long routes");
         assert_eq!(f.street, Some(text_street("Road 3")));
+    }
+
+    #[test]
+    fn near_far_hysteresis_on_gen3_and_classic_2d() {
+        let man = |i: u16, kind: u8| {
+            RouteGuidanceManeuverUpdate {
+                display_component_id: Some(0),
+                index: Some(i),
+                description: None,
+                maneuver_type: Some(kind),
+                after_maneuver_road_name: Some("Testvej".into()),
+                distance_between: None,
+                distance_between_display: None,
+                distance_between_units: None,
+                driving_side: None,
+                junction_type: None,
+                junction_element_angles: Vec::new(),
+                exit_angle: None,
+                linked_lane_guidance: None,
+                exit_info: None,
+            }
+            .encode()
+        };
+        let upd = |cur: u16, to: u32| {
+            let mut u = RouteGuidanceUpdate::decode(&demo_route()[4].1).unwrap();
+            u.current_maneuver_list = Some(cur.to_be_bytes().to_vec());
+            u.distance_to_maneuver = Some(to);
+            u.encode()
+        };
+
+        for profile in [Profile::Gen3, Profile::Classic2D] {
+            let mut h = Hud::new_with_profile("", profile, "test");
+            h.now_utc = || 12 * 3600;
+            h.on_frame(&man(0, 2)); // right turn: far code 0x43, near mode 0x0D
+            h.on_frame(&man(1, 1)); // left turn: far code 0x46, near mode 0x0D
+
+            let is_near = |h: &Hud| {
+                let f = h.frames().unwrap();
+                match profile {
+                    Profile::Gen3 => f.can[0].1[0] == 0x0D && f.can[2].1[7] > 0,
+                    Profile::Classic2D => f.can[0].1[0] == 0x0D && f.can[1].1[7] > 0,
+                }
+            };
+
+            h.on_frame(&upd(0, 450));
+            assert!(!is_near(&h), "{profile:?}: 450 m starts far");
+            h.on_frame(&upd(0, 401));
+            assert!(!is_near(&h), "{profile:?}: 401 m stays far");
+            h.on_frame(&upd(0, 400));
+            assert!(is_near(&h), "{profile:?}: 400 m enters near");
+            h.on_frame(&upd(0, 425));
+            assert!(is_near(&h), "{profile:?}: 425 m stays near (hysteresis)");
+            h.on_frame(&upd(0, 450));
+            assert!(is_near(&h), "{profile:?}: 450 m boundary stays near");
+            h.on_frame(&upd(0, 451));
+            assert!(!is_near(&h), "{profile:?}: 451 m exits to far");
+            h.on_frame(&upd(0, 425));
+            assert!(!is_near(&h), "{profile:?}: 425 m stays far until <= 400 m");
+            h.on_frame(&upd(0, 350));
+            assert!(is_near(&h), "{profile:?}: 350 m re-enters near");
+            // Advancing to the next maneuver resets hysteresis
+            h.on_frame(&upd(1, 425));
+            assert!(!is_near(&h), "{profile:?}: new maneuver at 425 m starts far");
+        }
+    }
+
+    #[test]
+    fn send_drops_when_queue_full_without_disconnecting() {
+        let mut h = hud();
+        let (tx, rx) = mpsc::sync_channel(HUD_QUEUE_CAP);
+        h.out = Some(tx);
+
+        for _ in 0..HUD_QUEUE_CAP + 10 {
+            h.send(vec![can(0x4CC, &[0; 8])]);
+        }
+        assert!(h.out.is_some(), "full queue must not disconnect UART sender");
+        assert_eq!(h.out_drops, 10);
+
+        drop(rx);
+        h.send(vec![can(0x4CC, &[0; 8])]);
+        assert!(h.out.is_none(), "disconnected receiver must clear self.out");
     }
 }

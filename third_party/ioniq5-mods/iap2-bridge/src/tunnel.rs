@@ -12,6 +12,8 @@
 use std::io::{Read, Write};
 use tokio::sync::mpsc::{self, UnboundedSender};
 
+pub const DOWN_QUEUE_CAP: usize = 128;
+
 pub enum Up {
     Start,
     Data(Vec<u8>),
@@ -58,9 +60,9 @@ pub fn spawn_reader(path: &str, tx: UnboundedSender<Up>) -> std::io::Result<()> 
     Ok(())
 }
 
-pub fn spawn_writer(path: &str) -> std::io::Result<UnboundedSender<Vec<u8>>> {
+pub fn spawn_writer(path: &str) -> std::io::Result<mpsc::Sender<Vec<u8>>> {
     let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
-    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(DOWN_QUEUE_CAP);
     std::thread::spawn(move || {
         while let Some(data) = rx.blocking_recv() {
             let mut rec = (data.len() as u32).to_be_bytes().to_vec();
@@ -101,11 +103,30 @@ mod tests {
 
         let out = spawn_writer(&down).unwrap();
         let mut r = std::fs::OpenOptions::new().read(true).write(true).open(&down).unwrap();
-        out.send(b"hello".to_vec()).unwrap();
+        out.try_send(b"hello".to_vec()).unwrap();
         let mut buf = [0u8; 9];
         r.read_exact(&mut buf).unwrap();
         assert_eq!(&buf, &[0, 0, 0, 5, b'h', b'e', b'l', b'l', b'o']);
         let _ = std::fs::remove_file(&up);
+        let _ = std::fs::remove_file(&down);
+    }
+
+    #[test]
+    fn writer_queue_bounded_when_pipe_not_drained() {
+        let down = fifo("bounded");
+        let out = spawn_writer(&down).unwrap();
+        let t0 = std::time::Instant::now();
+        let mut dropped = 0usize;
+        for _ in 0..DOWN_QUEUE_CAP + 16 {
+            if matches!(
+                out.try_send(vec![0xAA; 64 * 1024]),
+                Err(mpsc::error::TrySendError::Full(_))
+            ) {
+                dropped += 1;
+            }
+        }
+        assert!(t0.elapsed() < std::time::Duration::from_secs(1), "try_send must not block");
+        assert!(dropped >= 14, "expected bounded channel drops, got {dropped}");
         let _ = std::fs::remove_file(&down);
     }
 }
