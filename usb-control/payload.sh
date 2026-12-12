@@ -15,6 +15,9 @@
 #   sniff-on/off   enable/disable 15-min UDP pcap capture at boot (off by default)
 #   frames-on/off  live exact-frame playout timeline toggle (default: on)
 #   delay-on/off   live snd_pcm_delay EMA smoothing toggle (default: 500 ms)
+#   set-display    install custom iap2_display.conf -> reboot
+#   clear-display  remove display.conf/display_stock (restore panel default) -> reboot
+#   display-stock  opt into framework 243x91 default on 12.3" panels -> reboot
 #   probe-wifi     read-only Wi-Fi hardware/bus/driver probe -> WIFI-PROBE.log (no reboot)
 #   reboot         reboot the head unit cleanly (no pinhole)
 
@@ -176,7 +179,7 @@ if [ -f "$usb_root/collect" ] || [ -f "$usb_root/collect-keep" ]; then
 		systemctl is-enabled om-iap2-boot.service 2>&1; systemctl is-active om-iap2-boot.service 2>&1
 		echo "-- failed units --"; systemctl --failed --no-legend 2>&1 | head -10
 		echo "-- boot time --"; uptime 2>&1; cat /proc/uptime 2>&1; dmesg 2>/dev/null | grep -iE 'watchdog|soft lockup|oom|killed process|reboot' | tail -10
-		echo "== display override =="; ls -l /rw_data/om/iap2/display.conf 2>&1; cat /rw_data/om/iap2/display.conf 2>&1; echo "-- staged --"; cat /run/iap2bt/cpaac.display 2>&1
+		echo "== display override =="; ls -l /rw_data/om/iap2/display.conf /rw_data/om/iap2/display_stock 2>&1; cat /rw_data/om/iap2/display.conf 2>&1; echo "-- staged --"; cat /run/iap2bt/cpaac.display 2>&1
 		echo "-- descriptor --"; grep -a 'screenDisplay' /run/iap2bt/cpaac.log 2>/dev/null | tail -3; grep -a 'display override' /rw_data/om/iap2-bridge-boot.log 2>/dev/null | tail -2
 		echo "== wifi ch_switch =="; dmesg 2>/dev/null | grep -iE 'ch_switch|WLC_E_|deauth|disassoc|AP/GO' | tail -30
 		echo "== hostapd chanspec =="; grep -aE 'chanspec|obss|glitch|badplcp|knoise' /rw_data/om/iap2-ap.log 2>/dev/null | tail -20
@@ -387,7 +390,7 @@ if [ -f "$usb_root/deploy" ] && [ -d "$usb_root/iap2" ]; then
 		chsmack -a '_' "/rw_data/om/iap2/$f" 2>/dev/null || true
 		log "deployed $f"
 	done
-	for f in display.conf margin.conf alsa.conf extra.conf sniff nosniff diag chanim_off lane_default smooth.conf delay.conf nohudshim; do
+	for f in display.conf display_stock margin.conf alsa.conf extra.conf sniff nosniff diag chanim_off lane_default smooth.conf delay.conf nohudshim; do
 		[ -f "$usb_root/iap2/$f" ] || continue
 		if [ "$f" = display.conf ] && [ ! -s "$usb_root/iap2/$f" ]; then
 			log "deploy: iap2/display.conf is empty - keeping the unit's override (clear-display removes it)"
@@ -404,6 +407,7 @@ if [ -f "$usb_root/deploy" ] && [ -d "$usb_root/iap2" ]; then
 	if [ -f "$usb_root/sniff-off" ]; then rm -f /rw_data/om/iap2/sniff; : > /rw_data/om/iap2/nosniff; open_smack /rw_data/om/iap2/nosniff; mv "$usb_root/sniff-off" "$usb_root/sniff-off.done"; log "sniff-off with deploy"; fi
 	if [ -f "$usb_root/wiredboot" ]; then : > /rw_data/om/iap2/wiredboot; open_smack /rw_data/om/iap2/wiredboot; mv "$usb_root/wiredboot" "$usb_root/wiredboot.done" 2>/dev/null; log "wiredboot flag set (deploy)"; fi
 	if [ -f "$usb_root/wireless" ]; then rm -f /rw_data/om/iap2/wiredboot; mv "$usb_root/wireless" "$usb_root/wireless.done" 2>/dev/null; log "wiredboot flag removed (deploy)"; fi
+	if [ -f "$usb_root/display-stock" ]; then rm -f /rw_data/om/iap2/display.conf; : > /rw_data/om/iap2/display_stock; open_smack /rw_data/om/iap2/display_stock; mv "$usb_root/display-stock" "$usb_root/display-stock.done" 2>/dev/null; log "display-stock flag set (deploy)"; fi
 	if [ -f "$usb_root/iap2/om-iap2-boot.service" ]; then
 		if ! mount -o remount,rw / 2>/dev/null; then
 			log "deploy: warning - mount -o remount,rw / failed"
@@ -474,20 +478,31 @@ if [ -f "$usb_root/clear-smooth" ]; then
 fi
 
 if [ -f "$usb_root/clear-display" ]; then
-	rm -f /rw_data/om/iap2/display.conf /run/iap2bt/cpaac.display
+	rm -f /rw_data/om/iap2/display.conf /rw_data/om/iap2/display_stock /run/iap2bt/cpaac.display
 	mv "$usb_root/clear-display" "$usb_root/clear-display.done" 2>/dev/null
-	log "clear-display: removed - rebooting"
+	log "clear-display: removed display.conf/display_stock - rebooting"
 	reboot_hu; exit 0
 fi
 
 if [ -f "$usb_root/set-display" ] && [ -f "$usb_root/iap2_display.conf" ]; then
 	mkdir -p /rw_data/om/iap2 /run/iap2bt
+	rm -f /rw_data/om/iap2/display_stock
 	cp "$usb_root/iap2_display.conf" /rw_data/om/iap2/display.conf
 	cp "$usb_root/iap2_display.conf" /run/iap2bt/cpaac.display
 	open_smack /rw_data/om/iap2/display.conf
 	open_smack /run/iap2bt/cpaac.display
 	mv "$usb_root/set-display" "$usb_root/set-display.done" 2>/dev/null
 	log "set-display: applied from stick - rebooting"
+	reboot_hu; exit 0
+fi
+
+if [ -f "$usb_root/display-stock" ]; then
+	mkdir -p /rw_data/om/iap2
+	rm -f /rw_data/om/iap2/display.conf /run/iap2bt/cpaac.display
+	: > /rw_data/om/iap2/display_stock
+	open_smack /rw_data/om/iap2/display_stock
+	mv "$usb_root/display-stock" "$usb_root/display-stock.done" 2>/dev/null
+	log "display-stock: opting into framework 243x91 default (display.conf removed) - rebooting"
 	reboot_hu; exit 0
 fi
 

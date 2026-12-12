@@ -646,15 +646,43 @@ audio_bind(){
   if diag_wanted; then : > "$R/cpaac.diag"; chmod 644 "$R/cpaac.diag"; chsmack -a '*' "$R/cpaac.diag" 2>/dev/null; L "shim diagnostics: ON (cpaac.diag)"; fi
   write_ids
   # runtime fix candidates: display descriptor override (DPI) and playout margin (pops), taken
-  # from the persistent path first, then from the stick (files land in /run, tmpfs)
+  # from the persistent path first, then from the stick (files land in /run, tmpfs).
+  # Without an explicit display.conf or display_stock opt-out, default 12.3" panels (IONIQ 6/5)
+  # to the wired physical dimensions (292x110 mm) so UI scale and iOS Smart Display Zoom match
+  # wired CarPlay; Hyundai Inster (10.25" panel) keeps the framework's 243x91 default.
   rm -f "$R/cpaac.display" "$R/cpaac.margin" "$R/cpaac.alsa" "$R/cpaac.smooth" "$R/cpaac.delay"
-  dsrc=""; [ -f "$OM/iap2/display.conf" ] && dsrc="$OM/iap2/display.conf"
-  [ -n "$dsrc" ] || for m in $(usb_mounts); do [ -f "$m/iap2_display.conf" ] && { dsrc="$m/iap2_display.conf"; break; }; done
-  [ -n "$dsrc" ] && [ ! -s "$dsrc" ] && { L "display override: $dsrc is EMPTY - ignored (the framework default is 243x91, the panel is 292x110)"; dsrc=""; }
-  if [ -n "$dsrc" ]; then cp "$dsrc" "$R/cpaac.display"; chmod 666 "$R/cpaac.display"; chsmack -a '*' "$R/cpaac.display" 2>/dev/null
+  dsrc=""
+  if [ -f "$OM/iap2/display.conf" ]; then
+    if [ -s "$OM/iap2/display.conf" ]; then dsrc="$OM/iap2/display.conf"
+    else L "display override: $OM/iap2/display.conf is EMPTY - ignored"; fi
+  fi
+  [ -n "$dsrc" ] || for m in $(usb_mounts); do
+    [ -f "$m/iap2_display.conf" ] || continue
+    if [ -s "$m/iap2_display.conf" ]; then dsrc="$m/iap2_display.conf"; break
+    else L "display override: $m/iap2_display.conf is EMPTY - ignored"; fi
+  done
+  if [ -n "$dsrc" ]; then
+    cp "$dsrc" "$R/cpaac.display"; chmod 666 "$R/cpaac.display"; chsmack -a '*' "$R/cpaac.display" 2>/dev/null
     L "display override from $dsrc: $(tr '\n' ' ' < "$R/cpaac.display")"
   else
-    L "display override: none - descriptor as the framework builds it (wireless default 243x91; real panel n5=292 n6=110)"
+    dstock=""
+    [ -f "$OM/iap2/display_stock" ] && dstock="$OM/iap2/display_stock"
+    [ -n "$dstock" ] || for m in $(usb_mounts); do [ -f "$m/iap2_display_stock" ] && { dstock="$m/iap2_display_stock"; break; }; done
+    if [ -n "$dstock" ]; then
+      L "display override: none (stock 243x91 requested via $dstock)"
+    else
+      case "$_vbt_name" in
+        *[Ii]nster*)
+          L "display override: none (Inster 10.25\" panel uses framework default 243x91)"
+          ;;
+        *)
+          printf 'n5=292\nn6=110\n' > "$R/cpaac.display"
+          chmod 666 "$R/cpaac.display"
+          chsmack -a '*' "$R/cpaac.display" 2>/dev/null
+          L "display override: default 12.3\" panel (n5=292 n6=110 -> native wired DPI + Smart Display Zoom)"
+          ;;
+      esac
+    fi
   fi
   msrc=""; [ -f "$OM/iap2/margin.conf" ] && msrc="$OM/iap2/margin.conf"
   [ -n "$msrc" ] || for m in $(usb_mounts); do [ -f "$m/iap2_margin.conf" ] && { msrc="$m/iap2_margin.conf"; break; }; done

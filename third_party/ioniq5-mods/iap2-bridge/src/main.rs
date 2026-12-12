@@ -26,6 +26,7 @@ mod tunnel;
 mod vbtd;
 mod wlcmd;
 
+use std::collections::HashSet;
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -526,16 +527,21 @@ async fn run(c: conf::Conf) {
     }
     // the phone's Device objects (paired phones), polled for Connected while nothing is open. At
     // boot vbtd registers them only after its adapter (car log 2026-11-28: 0 at ListenSPP), so an
-    // empty list is looked up again, once a second, for the first 2 minutes.
+    // empty list is looked up again, once a second, for the first 2 minutes, and periodically while
+    // idle thereafter so newly paired phones or walk-away reconnects are caught.
     let is_dev = |o: &vbtd::Obj| o.has("ConnectSPP") && o.has("getConnectedAttribute");
     let mut bt_devs: Vec<vbtd::Obj> = objs.iter().filter(|o| is_dev(o)).cloned().collect();
-    let mut bt_watch = c.connect_after_bt.is_some();
+    let mut bt_watch = BtReconnectWatch::new(c.connect_after_bt);
     let mut bt_poll = tokio::time::interval(Duration::from_millis(500));
+    bt_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut bt_poll_slow = false;
     let mut bt_polls = 0u32;
-    let mut bt_fire: Option<(tokio::time::Instant, vbtd::Obj)> = None;
     if let Some(n) = c.connect_after_bt {
         log!("car-side ConnectSPP {n} s after the phone's Bluetooth connects unless it opens iAP2 first ({} device object(s))",
              bt_devs.len());
+    } else {
+        log!("car-side ConnectSPP after Bluetooth reconnect: armed after first session (default {} s, {} device object(s))",
+             bt_watch.delay_secs(), bt_devs.len());
     }
     // LIVI's link opens by sending the iAP2 detect marker itself, so a session must start when vbtd
     // reports a new SPP connection, not only once the phone has sent something.
@@ -612,6 +618,12 @@ async fn run(c: conf::Conf) {
     let mut hud_tick = tokio::time::interval(Duration::from_millis(200));
 
     loop {
+        let bt_idle = tun.is_none() && session.as_ref().is_none_or(|s| s.gated && s.ch.is_none());
+        if !bt_idle {
+            bt_watch.cancel_pending();
+        }
+        let bt_armed = bt_watch.is_enabled(sid, tun_n);
+        let bt_due = bt_watch.pending_at();
         tokio::select! {
             Some(rec) = rec_rx.recv() => {
                 if rec.event != 3 {
@@ -622,10 +634,12 @@ async fn run(c: conf::Conf) {
                             log!("TAP: channel {} opened, RX_READY requested (ioctl result {})",
                                  rec.layer_specific, rec.offset);
                             let _ = chan_tx.send(Some(rec.layer_specific));
-                            // a new RFCOMM connection: a session that already carried data belongs
-                            // to the old one. One without data yet was started by this connection's
-                            // SerialPort object, which can show up a moment before this marker (run 6).
-                            if session.as_ref().is_some_and(|s| s.ch.is_some()) {
+                            bt_watch.cancel_pending();
+                            // a new RFCOMM connection: a session that already carried data (or a
+                            // dead-link resync) belongs to the old one. An ungated session without
+                            // data yet was started by this connection's SerialPort object, which can
+                            // show up a moment before this marker (run 6).
+                            if session.as_ref().is_some_and(|s| s.ch.is_some() || s.gated) {
                                 if let Some(mut old) = session.take() {
                                     log!("new connection while session #{} runs - closing it", old.sid);
                                     let _ = old.wr.shutdown().await;
@@ -637,9 +651,15 @@ async fn run(c: conf::Conf) {
                                 session = Some(start(&format!("new connection on channel {}", rec.layer_specific), &cp, sid, false));
                             } else if let Some(s) = &session {
                                 log!("channel opened for session #{} (no data yet) - keeping it", s.sid);
+                            } else {
+                                // walk-away / post-CarPlay reconnect when session is None and vbtd
+                                // kept the old SerialPort path (so ports_tick cannot treat it as fresh)
+                                sid += 1;
+                                session = Some(start(&format!("new connection on channel {}", rec.layer_specific), &cp, sid, false));
                             }
-                            fresh_conn = true;
+                            fresh_conn = false;
                             resyncs = 0;
+                            dropped_idle = 0;
                         }
                         0xF1 => {
                             if !tx_confirmed {
@@ -668,6 +688,7 @@ async fn run(c: conf::Conf) {
                         state("bt_data");
                         sid += 1;
                         fresh_conn = false;
+                        bt_watch.cancel_pending();
                         session = Some(start(&format!("data on uipc channel {}", rec.channel), &cp, sid, false));
                     } else if resyncs < MAX_RESYNCS {
                         resyncs += 1;
@@ -712,15 +733,18 @@ async fn run(c: conf::Conf) {
             _ = receiver_tick.tick(), if !have_receiver => {
                 have_receiver = fill_receiver(&mut cp, &c.airplay_ports, &c.wifi_iface, &c.shim_identity, &mut last_rx_err).await;
             }
-            _ = ports_tick.tick(), if session.is_none() => {
+            _ = ports_tick.tick() => {
                 let now = serial_ports(&conn).await;
-                let fresh: Vec<_> = now.iter().filter(|p| !known_ports.contains(p)).cloned().collect();
-                if !fresh.is_empty() {
-                    log!("new SPP connection object(s): {fresh:?}");
-                    state("spp_connected");
-                    sid += 1;
-                    fresh_conn = false;
-                    session = Some(start(&format!("new SerialPort {fresh:?}"), &cp, sid, false));
+                if session.is_none() {
+                    let fresh: Vec<_> = now.iter().filter(|p| !known_ports.contains(p)).cloned().collect();
+                    if !fresh.is_empty() {
+                        log!("new SPP connection object(s): {fresh:?}");
+                        state("spp_connected");
+                        sid += 1;
+                        fresh_conn = false;
+                        bt_watch.cancel_pending();
+                        session = Some(start(&format!("new SerialPort {fresh:?}"), &cp, sid, false));
+                    }
                 }
                 known_ports = now;
             }
@@ -746,8 +770,8 @@ async fn run(c: conf::Conf) {
                 }
                 let dropped = session.take().map_or(0, |s| s.dropped);
                 log!("iAP2 session #{g} ended{}", if dropped > 0 { format!(" ({dropped} bytes dropped while gated)") } else { String::new() });
-                // still connected? then re-open the link right away (gated)
-                if resyncs < MAX_RESYNCS && !serial_ports(&conn).await.is_empty() {
+                // still connected (and no Wi-Fi tunnel running)? then re-open the link right away (gated)
+                if tun.is_none() && resyncs < MAX_RESYNCS && !serial_ports(&conn).await.is_empty() {
                     resyncs += 1;
                     sid += 1;
                     session = Some(start(&format!("resync {resyncs}/{MAX_RESYNCS} after the link ended"), &cp, sid, true));
@@ -761,6 +785,13 @@ async fn run(c: conf::Conf) {
                     if let Some(mut old) = tun.take() {
                         let _ = old.shutdown().await;
                     }
+                    if session.as_ref().is_some_and(|s| s.gated) {
+                        if let Some(mut old) = session.take() {
+                            log!("tunnel started - closing idle BT resync session #{}", old.sid);
+                            let _ = old.wr.shutdown().await;
+                        }
+                    }
+                    bt_watch.on_tunnel_start();
                     tun_n += 1;
                     log!("tunnel: CarPlay session started - iAP2 session T{tun_n} inside it");
                     state("tunnel_start");
@@ -805,6 +836,9 @@ async fn run(c: conf::Conf) {
                         if let Err(e) = wr.write_all(&d).await {
                             log!("tunnel: link input closed: {e}");
                             tun = None;
+                            resyncs = 0;
+                            dropped_idle = 0;
+                            bt_watch.on_tunnel_end(Instant::now());
                         }
                     }
                     None => log!("tunnel: {} bytes from the phone with no tunnel session - dropped", d.len()),
@@ -815,6 +849,9 @@ async fn run(c: conf::Conf) {
                         state("tunnel_end");
                         hud.end("the CarPlay session ended");
                         let _ = old.shutdown().await;
+                        resyncs = 0;
+                        dropped_idle = 0;
+                        bt_watch.on_tunnel_end(Instant::now());
                     }
                 }
             },
@@ -832,7 +869,7 @@ async fn run(c: conf::Conf) {
                 }
             }
             _ = hud_tick.tick() => hud.tick(),
-            _ = connect_tick.tick(), if session.is_none() && c.connect_out => {
+            _ = connect_tick.tick(), if session.is_none() && tun.is_none() && c.connect_out => {
                 connect_phone(&conn, &c.phone_uuid).await;
             }
             _ = tokio::time::sleep_until(early.first().copied().unwrap_or_else(tokio::time::Instant::now)), if !early.is_empty() => {
@@ -847,44 +884,50 @@ async fn run(c: conf::Conf) {
                     early.clear();
                 }
             }
-            _ = bt_poll.tick(), if bt_watch && bt_fire.is_none() => {
-                bt_polls += 1;
-                if sid != 0 || chan_rx.borrow().is_some() || listened.elapsed() > Duration::from_secs(120) {
-                    bt_watch = false;
-                } else {
-                    if bt_devs.is_empty() && bt_polls % 2 == 1 {
-                        if let Some(p) = vbtd::vbtd_pid() {
-                            bt_devs = vbtd::discover(&conn, p).await.into_iter().filter(|o| is_dev(o)).collect();
-                            if !bt_devs.is_empty() {
-                                log!("{} device object(s) {:.1} s after ListenSPP", bt_devs.len(),
-                                     listened.elapsed().as_secs_f32());
-                            }
+            _ = bt_poll.tick(), if bt_armed && bt_idle && bt_due.is_none() => {
+                if !bt_poll_slow && listened.elapsed() > Duration::from_secs(120) {
+                    bt_poll = tokio::time::interval(Duration::from_millis(1500));
+                    bt_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    bt_poll.tick().await;
+                    bt_poll_slow = true;
+                }
+                bt_polls = bt_polls.wrapping_add(1);
+                if (bt_devs.is_empty() && bt_polls % 2 == 1) || (!bt_devs.is_empty() && bt_polls % 20 == 0) {
+                    if let Some(p) = vbtd::vbtd_pid() {
+                        let fresh_devs: Vec<_> = vbtd::discover(&conn, p).await.into_iter().filter(|o| is_dev(o)).collect();
+                        let changed = fresh_devs.len() != bt_devs.len()
+                            || fresh_devs.iter().zip(&bt_devs).any(|(a, b)| a.path != b.path || a.bus != b.bus);
+                        if changed {
+                            log!("{} device object(s) {:.1} s after ListenSPP", fresh_devs.len(),
+                                 listened.elapsed().as_secs_f32());
                         }
-                    }
-                    for d in &bt_devs {
-                        if vbtd::attr_bool(&conn, d, "getConnectedAttribute").await == Some(true) {
-                            let n = c.connect_after_bt.unwrap_or(0);
-                            log!("phone Bluetooth connected ({}) {:.1} s after ListenSPP - car-side ConnectSPP in {n} s unless it opens iAP2 first",
-                                 d.path, listened.elapsed().as_secs_f32());
-                            state("phone_bt_connected");
-                            bt_fire = Some((tokio::time::Instant::now() + Duration::from_secs(n), d.clone()));
-                            break;
-                        }
+                        bt_devs = fresh_devs;
                     }
                 }
+                let mut states = Vec::with_capacity(bt_devs.len());
+                for d in &bt_devs {
+                    states.push((d, vbtd::attr_bool(&conn, d, "getConnectedAttribute").await));
+                }
+                let now = Instant::now();
+                if let Some((fire_at, d)) = bt_watch.observe(now, bt_idle, sid, tun_n, &states) {
+                    let n = fire_at.saturating_duration_since(now).as_secs();
+                    log!("phone Bluetooth connected ({}) {:.1} s after ListenSPP - car-side ConnectSPP in {n} s unless it opens iAP2 first",
+                         d.path, listened.elapsed().as_secs_f32());
+                    state("phone_bt_connected");
+                }
             }
-            _ = tokio::time::sleep_until(bt_fire.as_ref().map(|f| f.0).unwrap_or_else(tokio::time::Instant::now)), if bt_fire.is_some() => {
-                let (_, d) = bt_fire.take().unwrap();
-                bt_watch = false;
-                if sid == 0 && chan_rx.borrow().is_none() {
-                    log!("no iAP2 connection from the phone - connecting from the car");
-                    state("connect_after_bt");
-                    let r = vbtd::call_i32(&conn, &d, "ConnectSPP", &(c.phone_uuid.as_str(), "iAP2")).await;
-                    log!("ConnectSPP({}) on {}: {r:?}", c.phone_uuid, d.path);
-                    // the fixed timers stay as the backstop, but none sooner than 15 s from now
-                    let min = tokio::time::Instant::now() + Duration::from_secs(15);
-                    early = early.into_iter().map(|t| t.max(min)).collect();
-                    early.dedup();
+            _ = tokio::time::sleep_until(bt_due.map(tokio::time::Instant::from_std).unwrap_or_else(tokio::time::Instant::now)), if bt_due.is_some() => {
+                if let Some(due) = bt_due {
+                    if let Some(d) = bt_watch.take_due(Instant::now().max(due), bt_idle) {
+                        log!("no iAP2 connection from the phone - connecting from the car");
+                        state("connect_after_bt");
+                        let r = vbtd::call_i32(&conn, &d, "ConnectSPP", &(c.phone_uuid.as_str(), "iAP2")).await;
+                        log!("ConnectSPP({}) on {}: {r:?}", c.phone_uuid, d.path);
+                        // the fixed timers stay as the backstop, but none sooner than 15 s from now
+                        let min = tokio::time::Instant::now() + Duration::from_secs(15);
+                        early = early.into_iter().map(|t| t.max(min)).collect();
+                        early.dedup();
+                    }
                 }
             }
         }
@@ -893,6 +936,113 @@ async fn run(c: conf::Conf) {
 
 const MAX_RESYNCS: u32 = 5;
 const DETECT_MARKER: [u8; 6] = [0xFF, 0x55, 0x02, 0x00, 0xEE, 0x10];
+const DEFAULT_BT_RECONNECT_DELAY_SECS: u64 = 3;
+const TUNNEL_END_COOLDOWN_SECS: u64 = 5;
+
+/// Tracks Bluetooth device connection transitions so the bridge issues at most one car-side
+/// `ConnectSPP` per BT connection episode whenever no SPP session or Wi-Fi CarPlay tunnel is
+/// active. Keeps working after the first session for walk-away / quick-stop reconnects.
+struct BtReconnectWatch {
+    configured_delay: Option<u64>,
+    cooldown_until: Option<Instant>,
+    seen_connected: HashSet<String>,
+    pending: Option<(Instant, vbtd::Obj)>,
+}
+
+impl BtReconnectWatch {
+    fn new(configured_delay: Option<u64>) -> Self {
+        Self {
+            configured_delay,
+            cooldown_until: None,
+            seen_connected: HashSet::new(),
+            pending: None,
+        }
+    }
+
+    fn is_enabled(&self, sid: u64, tun_n: u64) -> bool {
+        self.configured_delay.is_some() || tun_n > 0 || sid > 0
+    }
+
+    fn delay_secs(&self) -> u64 {
+        self.configured_delay.unwrap_or(DEFAULT_BT_RECONNECT_DELAY_SECS)
+    }
+
+    fn pending_at(&self) -> Option<Instant> {
+        self.pending.as_ref().map(|(at, _)| *at)
+    }
+
+    fn cancel_pending(&mut self) {
+        self.pending = None;
+    }
+
+    fn on_tunnel_start(&mut self) {
+        self.pending = None;
+        self.cooldown_until = None;
+        self.seen_connected.clear();
+    }
+
+    fn on_tunnel_end(&mut self, now: Instant) {
+        self.pending = None;
+        self.cooldown_until = Some(now + Duration::from_secs(TUNNEL_END_COOLDOWN_SECS));
+    }
+
+    fn observe(
+        &mut self,
+        now: Instant,
+        idle: bool,
+        sid: u64,
+        tun_n: u64,
+        states: &[(&vbtd::Obj, Option<bool>)],
+    ) -> Option<(Instant, vbtd::Obj)> {
+        if !idle || !self.is_enabled(sid, tun_n) {
+            self.pending = None;
+            return None;
+        }
+        if self.pending.is_some() {
+            return None;
+        }
+        if self.cooldown_until.is_some_and(|until| now < until) {
+            for (dev, connected) in states {
+                if !matches!(connected, Some(true)) {
+                    self.seen_connected.remove(&dev.path);
+                }
+            }
+            return None;
+        }
+        self.cooldown_until = None;
+
+        let delay = self.delay_secs();
+        let mut scheduled = None;
+        for (dev, connected) in states {
+            match connected {
+                Some(true) => {
+                    if scheduled.is_none() && !self.seen_connected.contains(&dev.path) {
+                        self.seen_connected.insert(dev.path.clone());
+                        let fire_at = now + Duration::from_secs(delay);
+                        self.pending = Some((fire_at, (*dev).clone()));
+                        scheduled = Some((fire_at, (*dev).clone()));
+                    }
+                }
+                Some(false) | None => {
+                    self.seen_connected.remove(&dev.path);
+                }
+            }
+        }
+        scheduled
+    }
+
+    fn take_due(&mut self, now: Instant, idle: bool) -> Option<vbtd::Obj> {
+        if !idle {
+            self.pending = None;
+            return None;
+        }
+        let (fire_at, _) = self.pending.as_ref()?;
+        if now < *fire_at {
+            return None;
+        }
+        self.pending.take().map(|(_, dev)| dev)
+    }
+}
 
 /// One iAP2 session over the SPP channel: input end of LIVI's link, and whether its input is still
 /// gated (dropped) until the phone's detect marker shows up.
@@ -1002,6 +1152,17 @@ async fn main() {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn dev(path: &str) -> vbtd::Obj {
+        vbtd::Obj {
+            bus: "com.lge.car.vbt".to_string(),
+            path: path.to_string(),
+            iface: "com.lge.car.vbt.Device".to_string(),
+            methods: vec!["ConnectSPP".to_string(), "getConnectedAttribute".to_string()],
+        }
+    }
+
     #[test]
     fn shim_public_key_reads_64_hex() {
         let p = std::env::temp_dir().join(format!("iap2bt-pk-{}", std::process::id()));
@@ -1012,5 +1173,137 @@ mod tests {
         assert_eq!(super::shim_public_key(path), None);
         let _ = std::fs::remove_file(&p);
         assert_eq!(super::shim_public_key(path), None);
+    }
+
+    #[test]
+    fn bt_reconnect_cold_boot_fires_once_without_spam() {
+        let mut watch = BtReconnectWatch::new(Some(3));
+        let phone = dev("/dev/iphone1");
+        let t0 = Instant::now();
+
+        // Phone initially disconnected
+        assert!(watch.observe(t0, true, 0, 0, &[(&phone, Some(false))]).is_none());
+        assert!(watch.pending_at().is_none());
+
+        // Phone connects BT -> schedules ConnectSPP in 3 s
+        let (fire_at, target) = watch
+            .observe(t0 + Duration::from_secs(1), true, 0, 0, &[(&phone, Some(true))])
+            .expect("should schedule ConnectSPP on initial BT connect");
+        assert_eq!(target.path, phone.path);
+        assert_eq!(fire_at, t0 + Duration::from_secs(4));
+
+        // Not due before 3 s elapses; polling again while pending does not reschedule
+        assert!(watch.take_due(t0 + Duration::from_secs(3), true).is_none());
+        assert!(watch.observe(t0 + Duration::from_secs(2), true, 0, 0, &[(&phone, Some(true))]).is_none());
+
+        // Fires once at t = 4 s
+        let fired = watch.take_due(t0 + Duration::from_secs(4), true).expect("should fire at deadline");
+        assert_eq!(fired.path, phone.path);
+        assert!(watch.pending_at().is_none());
+
+        // Phone stays BT-connected without starting CarPlay -> must NOT spam ConnectSPP
+        for dt in 5..15 {
+            assert!(watch.observe(t0 + Duration::from_secs(dt), true, 0, 0, &[(&phone, Some(true))]).is_none());
+            assert!(watch.pending_at().is_none());
+        }
+    }
+
+    #[test]
+    fn bt_reconnect_walk_away_and_return_fires_again() {
+        let mut watch = BtReconnectWatch::new(None);
+        let phone = dev("/dev/iphone1");
+        let t0 = Instant::now();
+
+        // Manual `on` mode (`connect_after_bt = None`) stays opt-in before any session occurs
+        assert!(!watch.is_enabled(0, 0));
+        assert!(watch.observe(t0, true, 0, 0, &[(&phone, Some(true))]).is_none());
+
+        // First wireless CarPlay session starts (`sid = 1`, `tun_n = 1`) -> clears seen_connected
+        watch.on_tunnel_start();
+        assert!(watch.is_enabled(1, 1));
+        assert!(watch.observe(t0 + Duration::from_secs(10), false, 1, 1, &[(&phone, Some(true))]).is_none());
+
+        // User walks away -> tunnel ends at t = 100 s (5 s cooldown) and BT drops out of range
+        let t_end = t0 + Duration::from_secs(100);
+        watch.on_tunnel_end(t_end);
+        assert!(watch.observe(t_end + Duration::from_secs(6), true, 1, 1, &[(&phone, Some(false))]).is_none());
+
+        // User walks back at t = 300 s -> BT reconnects -> default 3 s delay fires ConnectSPP!
+        let t_back = t0 + Duration::from_secs(300);
+        let (fire_at, target) = watch
+            .observe(t_back, true, 1, 1, &[(&phone, Some(true))])
+            .expect("should schedule ConnectSPP on walk-back BT reconnect");
+        assert_eq!(target.path, phone.path);
+        assert_eq!(fire_at, t_back + Duration::from_secs(DEFAULT_BT_RECONNECT_DELAY_SECS));
+
+        let fired = watch.take_due(fire_at, true).expect("should fire ConnectSPP");
+        assert_eq!(fired.path, phone.path);
+
+        // Phone stays BT-connected while ignoring SPP -> no spam
+        assert!(watch.observe(fire_at + Duration::from_secs(2), true, 1, 1, &[(&phone, Some(true))]).is_none());
+
+        // Phone briefly drops (attr None or false) and reconnects -> re-arms once
+        assert!(watch.observe(fire_at + Duration::from_secs(10), true, 1, 1, &[(&phone, None)]).is_none());
+        let (fire2, _) = watch
+            .observe(fire_at + Duration::from_secs(12), true, 1, 1, &[(&phone, Some(true))])
+            .expect("should re-arm after attribute None");
+        assert!(watch.take_due(fire2, true).is_some());
+    }
+
+    #[test]
+    fn bt_reconnect_tunnel_ends_with_bt_already_connected_respects_cooldown_and_fires_once() {
+        let mut watch = BtReconnectWatch::new(Some(3));
+        let phone = dev("/dev/iphone1");
+        let t0 = Instant::now();
+
+        // Boot connect saw phone before CarPlay started
+        assert!(watch.observe(t0, true, 0, 0, &[(&phone, Some(true))]).is_some());
+        assert!(watch.take_due(t0 + Duration::from_secs(3), true).is_some());
+
+        // CarPlay tunnel starts -> clears seen_connected
+        watch.on_tunnel_start();
+        let t_end = t0 + Duration::from_secs(60);
+        watch.on_tunnel_end(t_end);
+
+        // BT is already connected when tunnel ends -> held off during 5 s cooldown
+        assert!(watch.observe(t_end, true, 1, 1, &[(&phone, Some(true))]).is_none());
+        assert!(watch.observe(t_end + Duration::from_secs(4), true, 1, 1, &[(&phone, Some(true))]).is_none());
+        assert!(watch.pending_at().is_none());
+
+        // After cooldown expires -> schedules once (fire_at = t_end + 5 + 3)
+        let t_after_cd = t_end + Duration::from_secs(TUNNEL_END_COOLDOWN_SECS);
+        let (fire_at, _) = watch
+            .observe(t_after_cd, true, 1, 1, &[(&phone, Some(true))])
+            .expect("should schedule once cooldown expires");
+        assert_eq!(fire_at, t_after_cd + Duration::from_secs(3));
+        assert!(watch.take_due(fire_at, true).is_some());
+
+        // Remains connected afterwards -> does not spam
+        assert!(watch.observe(fire_at + Duration::from_secs(5), true, 1, 1, &[(&phone, Some(true))]).is_none());
+    }
+
+    #[test]
+    fn bt_reconnect_session_start_cancels_pending_connect() {
+        let mut watch = BtReconnectWatch::new(Some(3));
+        let phone = dev("/dev/iphone1");
+        let t0 = Instant::now();
+
+        let (fire_at, _) = watch
+            .observe(t0, true, 1, 1, &[(&phone, Some(true))])
+            .expect("should schedule");
+        assert!(watch.pending_at().is_some());
+
+        // Phone opened SPP itself (`0xF0`) -> session starts -> cancels pending ConnectSPP
+        watch.cancel_pending();
+        assert!(watch.pending_at().is_none());
+        assert!(watch.take_due(fire_at, true).is_none());
+
+        // Even if session becomes non-idle before cancel, take_due rejects non-idle
+        watch.observe(t0 + Duration::from_secs(10), true, 2, 1, &[(&phone, Some(false))]);
+        let (fire2, _) = watch
+            .observe(t0 + Duration::from_secs(11), true, 2, 1, &[(&phone, Some(true))])
+            .expect("should schedule");
+        assert!(watch.take_due(fire2, false).is_none());
+        assert!(watch.pending_at().is_none());
     }
 }

@@ -753,6 +753,40 @@ static int is_session_data(const void *params, const unsigned char **p, long *n)
 	return *n >= 0;
 }
 
+typedef const void *(*SessCopyPropFn)(void *session, uint32_t flags, const void *prop, void *qual, int32_t *out_err);
+typedef uint8_t (*CFNumValFn)(const void *num, long type, void *out);
+static SessCopyPropFn g_sess_copy_prop;
+static CFNumValFn g_cf_num_val;
+static void (*g_cf_rel)(const void *);
+static const void *g_k_tt;
+static pthread_once_t g_tt_once = PTHREAD_ONCE_INIT;
+
+static void init_sess_tt(void)
+{
+	g_sess_copy_prop = (SessCopyPropFn)dlsym(RTLD_DEFAULT, "AirPlayReceiverSessionCopyProperty");
+	g_cf_num_val = (CFNumValFn)dlsym(RTLD_DEFAULT, "CFNumberGetValue");
+	g_cf_rel = (void (*)(const void *))dlsym(RTLD_DEFAULT, "CFRelease");
+	g_k_tt = cfkey("transportType");
+}
+
+/* AirPlay NetTransportType (libAirPlay AirPlayReceiverSessionSendiAPMessage): WiFi=0x02, BTLE=0x20,
+ * WiFiDirect=0x40 are wireless; USB=0x08, Ethernet=0x01, Direct=0x10 are wired. If unavailable
+ * (e.g. NULL test session or unit-test stubs without CopyProperty), treat as wireless. */
+static int session_is_wireless(void *session)
+{
+	if (!session) return 1;
+	pthread_once(&g_tt_once, init_sess_tt);
+	if (!g_sess_copy_prop || !g_cf_num_val || !g_cf_rel || !g_k_tt) return 1;
+	int32_t err = 0;
+	const void *v = g_sess_copy_prop(session, 0, g_k_tt, NULL, &err);
+	if (!v) return 1;
+	int32_t tt = 0;
+	int ok = (err == 0) && g_cf_num_val(v, 3 /* kCFNumberSInt32Type */, &tt) != 0;
+	g_cf_rel(v);
+	if (!ok) return 1;
+	return tt == 0x02 || tt == 0x20 || tt == 0x40;
+}
+
 /* returns 1 if the command was ours (iAPSendMessage carried to the bridge) */
 static int session_command(void *session, const void *cmd, const void *params, const char *via)
 {
@@ -770,6 +804,10 @@ static int session_command(void *session, const void *cmd, const void *params, c
 	}
 	if (disabled()) return 0;
 	if (strcmp(name, "startSession") == 0) {
+		if (!session_is_wireless(session)) {
+			L("tunnel: wired session %p - leaving iAP2 to USB", session);
+			return 0;
+		}
 		pthread_mutex_lock(&g_sess_mu);
 		g_session = session;
 		pthread_mutex_unlock(&g_sess_mu);
@@ -777,6 +815,7 @@ static int session_command(void *session, const void *cmd, const void *params, c
 		return 0;
 	}
 	if (strcmp(name, "iAPSendMessage") != 0) return 0;
+	if (!session_is_wireless(session)) return 0;
 	const unsigned char *p;
 	long n;
 	if (!is_session_data(params, &p, &n)) {
@@ -1126,8 +1165,16 @@ EXPORT int32_t AirPlayReceiverSessionSetup(void *session, const void *request, v
 	if (!real) real = (SessSetupFn)next("AirPlayReceiverSessionSetup");
 	if (!real) return ERR_PARAM;
 	int32_t st = real(session, request, response);
-	if (st == 0 && request && response && *response && !disabled()) enable_features(request, response);
-	if (st == 0 && request && response && !disabled()) data_stream_setup(request, response);
+	if (st == 0 && request && response && !disabled()) {
+		if (session_is_wireless(session)) {
+			if (*response) enable_features(request, response);
+			data_stream_setup(request, response);
+		} else {
+			static void *last_wired;
+			if (__atomic_exchange_n(&last_wired, session, __ATOMIC_RELAXED) != session)
+				L("SETUP: wired session %p - leaving enabledFeatures/type-130 untouched", session);
+		}
+	}
 	if (dumps < SETUP_DUMPS) {
 		dumps++;
 		L("SETUP #%d: status %d", dumps, st);
@@ -2254,12 +2301,84 @@ static int np_send_full(int fd, const void *buf, size_t n)
 	return 0;
 }
 
+#define NP_CONNECT_GRACE_MS 5000.0
+#define NP_UPSTREAM_PROBE_MS 1000.0
+typedef int (*ConnectFn)(int, const struct sockaddr *, socklen_t);
+
+static pthread_mutex_t g_np_grace_mu = PTHREAD_MUTEX_INITIALIZER;
+static double g_np_grace_start_ms;
+
+static int np_wireless_active(void)
+{
+	pthread_mutex_lock(&g_sess_mu);
+	int active = g_session != NULL;
+	pthread_mutex_unlock(&g_sess_mu);
+	return active;
+}
+
 struct np_proxy {
 	int cli_fd;
 	int real_fd;
 	int np_fd;
 	unsigned gen;
+	struct sockaddr_un srv_addr;
+	socklen_t srv_len;
+	ConnectFn real_connect;
 };
+
+static int np_handle_down(struct np_proxy *p, short revents, int have_handle, uint32_t app_handle,
+			  int *dropped_early, unsigned long *injected)
+{
+	if (!(revents & POLLIN)) {
+		L("iap2sock: cpnp.down poll revents=0x%x - closing FIFO", revents);
+		close(p->np_fd);
+		p->np_fd = -1;
+		return 0;
+	}
+	uint8_t hdr[4];
+	if (np_read_full(p->np_fd, hdr, 4) < 0) {
+		close(p->np_fd);
+		p->np_fd = -1;
+		return 0;
+	}
+	uint32_t tlen = ((uint32_t)hdr[0] << 24) | ((uint32_t)hdr[1] << 16) |
+			((uint32_t)hdr[2] << 8) | (uint32_t)hdr[3];
+	if (tlen < 64 || tlen > NP_MAX) {
+		L("iap2sock: implausible cpnp.down frame len=%u - closing FIFO", tlen);
+		close(p->np_fd);
+		p->np_fd = -1;
+		return 0;
+	}
+	uint8_t *tbuf = malloc(tlen);
+	if (!tbuf) {
+		L("iap2sock: cpnp.down malloc(%u) failed - closing FIFO", tlen);
+		close(p->np_fd);
+		p->np_fd = -1;
+		return 0;
+	}
+	if (np_read_full(p->np_fd, tbuf, tlen) < 0) {
+		free(tbuf);
+		close(p->np_fd);
+		p->np_fd = -1;
+		return 0;
+	}
+	if (have_handle) {
+		np_put_le32(tbuf + 0x3C, app_handle);
+		uint32_t ev = np_le32(tbuf);
+		int werr = np_send_full(p->cli_fd, tbuf, tlen);
+		free(tbuf);
+		if (werr < 0) return -1;
+		(*injected)++;
+		if (*injected <= 10 || *injected % 50 == 0)
+			L("iap2sock: injected 0x%04x (%u bytes, handle=0x%08x, total=%lu)",
+			  ev, tlen, app_handle, *injected);
+	} else {
+		free(tbuf);
+		if (!(*dropped_early)++)
+			L("iap2sock: wireless NowPlaying arrived before 0x2AFD registration - skipped");
+	}
+	return 0;
+}
 
 static void *np_proxy_thread(void *arg)
 {
@@ -2268,6 +2387,7 @@ static void *np_proxy_thread(void *arg)
 	uint32_t app_handle = 0;
 	int have_handle = 0, dropped_early = 0;
 	unsigned long injected = 0;
+	double next_probe_ms = p->real_fd < 0 ? mono_ms() + NP_UPSTREAM_PROBE_MS : 0.0;
 
 	while (rbuf && p->gen == __atomic_load_n(&g_np_gen, __ATOMIC_ACQUIRE)) {
 		struct pollfd pf[3] = {0};
@@ -2279,90 +2399,61 @@ static void *np_proxy_thread(void *arg)
 		pf[2].events = p->np_fd >= 0 ? POLLIN : 0;
 
 		int pr = poll(pf, 3, 500);
-		if (pr == 0) continue;
 		if (pr < 0) {
 			if (errno == EINTR) continue;
 			break;
 		}
 		if (p->gen != __atomic_load_n(&g_np_gen, __ATOMIC_ACQUIRE)) break;
 
-		if (pf[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+		if (pr > 0 && (pf[0].revents & (POLLIN | POLLHUP | POLLERR))) {
 			ssize_t n = recv(p->cli_fd, rbuf, 65536, 0);
-			if (n <= 0) {
-				if (n < 0 && errno == EINTR) continue;
+			if (n > 0) {
+				if (n >= 64 && np_le32(rbuf) == 0x2AFDu) {
+					app_handle = np_le32(rbuf + 0x3C);
+					have_handle = 1;
+					L("iap2sock: captured app_handle=0x%08x (upstream=%s)", app_handle,
+					  p->real_fd >= 0 ? "live" : "none");
+				}
+				if (p->real_fd >= 0 && np_send_full(p->real_fd, rbuf, (size_t)n) < 0) {
+					L("iap2sock: upstream write failed (errno=%d) - closing proxy so client reconnects", errno);
+					break;
+				}
+			} else if (n == 0 || (errno != EINTR && errno != EAGAIN)) {
 				break;
-			}
-			if (n >= 64 && np_le32(rbuf) == 0x2AFDu) {
-				app_handle = np_le32(rbuf + 0x3C);
-				have_handle = 1;
-				L("iap2sock: captured app_handle=0x%08x (upstream=%s)", app_handle,
-				  p->real_fd >= 0 ? "live" : "none");
-			}
-			if (p->real_fd >= 0 && np_send_full(p->real_fd, rbuf, (size_t)n) < 0) {
-				close(p->real_fd);
-				p->real_fd = -1;
 			}
 		}
 
-		if (p->real_fd >= 0 && (pf[1].revents & (POLLIN | POLLHUP | POLLERR))) {
+		if (pr > 0 && p->real_fd >= 0 && (pf[1].revents & (POLLIN | POLLHUP | POLLERR))) {
 			ssize_t n = recv(p->real_fd, rbuf, 65536, 0);
-			if (n <= 0) {
-				if (n < 0 && errno == EINTR) continue;
-				close(p->real_fd);
-				p->real_fd = -1;
-			} else if (np_send_full(p->cli_fd, rbuf, (size_t)n) < 0) {
+			if (n > 0) {
+				if (np_send_full(p->cli_fd, rbuf, (size_t)n) < 0) break;
+			} else if (n == 0 || (errno != EINTR && errno != EAGAIN)) {
+				L("iap2sock: upstream %s (errno=%d) - closing proxy so client reconnects",
+				  n == 0 ? "closed" : "read error", n == 0 ? 0 : errno);
 				break;
 			}
 		}
 
-		if (p->np_fd >= 0 && (pf[2].revents & (POLLIN | POLLERR | POLLNVAL))) {
-			if (!(pf[2].revents & POLLIN)) {
-				L("iap2sock: cpnp.down poll revents=0x%x - closing FIFO", pf[2].revents);
-				close(p->np_fd);
-				p->np_fd = -1;
-				continue;
-			}
-			uint8_t hdr[4];
-			if (np_read_full(p->np_fd, hdr, 4) < 0) {
-				close(p->np_fd);
-				p->np_fd = -1;
-				continue;
-			}
-			uint32_t tlen = ((uint32_t)hdr[0] << 24) | ((uint32_t)hdr[1] << 16) |
-					((uint32_t)hdr[2] << 8) | (uint32_t)hdr[3];
-			if (tlen < 64 || tlen > NP_MAX) {
-				L("iap2sock: implausible cpnp.down frame len=%u - closing FIFO", tlen);
-				close(p->np_fd);
-				p->np_fd = -1;
-				continue;
-			}
-			uint8_t *tbuf = malloc(tlen);
-			if (!tbuf) {
-				L("iap2sock: cpnp.down malloc(%u) failed - closing FIFO", tlen);
-				close(p->np_fd);
-				p->np_fd = -1;
-				continue;
-			}
-			if (np_read_full(p->np_fd, tbuf, tlen) < 0) {
-				free(tbuf);
-				close(p->np_fd);
-				p->np_fd = -1;
-				continue;
-			}
-			if (have_handle) {
-				np_put_le32(tbuf + 0x3C, app_handle);
-				uint32_t ev = np_le32(tbuf);
-				int werr = np_send_full(p->cli_fd, tbuf, tlen);
-				free(tbuf);
-				if (werr < 0) break;
-				injected++;
-				if (injected <= 10 || injected % 50 == 0)
-					L("iap2sock: injected 0x%04x (%u bytes, handle=0x%08x, total=%lu)",
-					  ev, tlen, app_handle, injected);
-			} else {
-				free(tbuf);
-				if (!dropped_early++)
-					L("iap2sock: wireless NowPlaying arrived before 0x2AFD registration - skipped");
+		if (pr > 0 && p->np_fd >= 0 && (pf[2].revents & (POLLIN | POLLERR | POLLNVAL))) {
+			if (np_handle_down(p, pf[2].revents, have_handle, app_handle, &dropped_early, &injected) < 0)
+				break;
+		}
+
+		if (p->real_fd < 0 && p->real_connect && p->srv_len > 0 && !np_wireless_active()) {
+			double now = mono_ms();
+			if (now >= next_probe_ms) {
+				next_probe_ms = now + NP_UPSTREAM_PROBE_MS;
+				if (access(p->srv_addr.sun_path, F_OK) == 0) {
+					int probe_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+					if (probe_fd >= 0) {
+						int ok = p->real_connect(probe_fd, (const struct sockaddr *)&p->srv_addr, p->srv_len) == 0;
+						close(probe_fd);
+						if (ok) {
+							L("iap2sock: upstream /tmp/iAp2Socket ready - closing proxy so client reconnects");
+							break;
+						}
+					}
+				}
 			}
 		}
 	}
@@ -2387,7 +2478,6 @@ static void hexlog(const char *tag, const void *p, size_t n)
 	h[2 * k] = 0;
 	L("%s len=%zu%s %s", tag, n, n > k ? " (cut)" : "", h);
 }
-typedef int (*ConnectFn)(int, const struct sockaddr *, socklen_t);
 EXPORT int connect(int fd, const struct sockaddr *addr, socklen_t len)
 {
 	static ConnectFn real;
@@ -2400,6 +2490,42 @@ EXPORT int connect(int fd, const struct sockaddr *addr, socklen_t len)
 		if (u->sun_path[0] != '\0' && strnlen(u->sun_path, max_path) == 15 &&
 		    memcmp(u->sun_path, "/tmp/iAp2Socket", 15) == 0) {
 			if (!disabled() && access(NP_DOWN, F_OK) == 0) {
+				/* carplay_iAP2.service uses Type=simple, so AppProjection can race
+				 * iAP2Service-2.0 binding /tmp/iAp2Socket. Pass real connect errors
+				 * back for up to NP_CONNECT_GRACE_MS so AppProjection's native 50 ms
+				 * retry loop connects and registers cleanly, while still falling back
+				 * before ApplicationManager's 10 s watchdog if iAP2Service-2.0 is absent. */
+				int real_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+				if (real_fd >= 0 && real(real_fd, addr, len) != 0) {
+					int saved_errno = errno;
+					close(real_fd);
+					real_fd = -1;
+					pthread_mutex_lock(&g_np_grace_mu);
+					double now = mono_ms();
+					if (g_np_grace_start_ms == 0.0) {
+						g_np_grace_start_ms = now;
+						L("iap2sock: /tmp/iAp2Socket not ready (errno=%d) - passing through retries for %.0f ms",
+						  saved_errno, NP_CONNECT_GRACE_MS);
+					}
+					double elapsed = now - g_np_grace_start_ms;
+					if (elapsed < NP_CONNECT_GRACE_MS) {
+						pthread_mutex_unlock(&g_np_grace_mu);
+						errno = saved_errno;
+						return -1;
+					}
+					g_np_grace_start_ms = 0.0;
+					pthread_mutex_unlock(&g_np_grace_mu);
+					L("iap2sock: upstream unavailable after %.0f ms (errno=%d) - standalone proxy",
+					  elapsed, saved_errno);
+				} else if (real_fd >= 0) {
+					pthread_mutex_lock(&g_np_grace_mu);
+					if (g_np_grace_start_ms != 0.0) {
+						L("iap2sock: upstream ready after %.0f ms", mono_ms() - g_np_grace_start_ms);
+						g_np_grace_start_ms = 0.0;
+					}
+					pthread_mutex_unlock(&g_np_grace_mu);
+				}
+
 				int sv[2] = {-1, -1};
 				int np_fd = open(NP_DOWN, O_RDWR | O_NONBLOCK | O_CLOEXEC);
 				if (np_fd >= 0) {
@@ -2419,11 +2545,6 @@ EXPORT int connect(int fd, const struct sockaddr *addr, socklen_t len)
 						  drained, NP_DOWN, drained >= 4u * 1024u * 1024u ? " (cap reached)" : "");
 				}
 				if (np_fd >= 0 && socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) == 0) {
-					int real_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-					if (real_fd >= 0 && real(real_fd, addr, len) != 0) {
-						close(real_fd);
-						real_fd = -1;
-					}
 					int orig_fl = fcntl(fd, F_GETFL);
 					int orig_fd = fcntl(fd, F_GETFD);
 					struct np_proxy *p = calloc(1, sizeof *p);
@@ -2441,6 +2562,11 @@ EXPORT int connect(int fd, const struct sockaddr *addr, socklen_t len)
 						p->real_fd = real_fd;
 						p->np_fd = np_fd;
 						p->gen = __atomic_add_fetch(&g_np_gen, 1u, __ATOMIC_ACQ_REL);
+						socklen_t cp_len = len <= (socklen_t)sizeof p->srv_addr
+							? len : (socklen_t)sizeof p->srv_addr;
+						memcpy(&p->srv_addr, addr, (size_t)cp_len);
+						p->srv_len = cp_len;
+						p->real_connect = real;
 						pthread_attr_t attr;
 						pthread_attr_init(&attr);
 						pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
@@ -2462,10 +2588,10 @@ EXPORT int connect(int fd, const struct sockaddr *addr, socklen_t len)
 						return -1;
 					}
 					free(p);
-					if (real_fd >= 0) close(real_fd);
 					close(sv[0]);
 					close(sv[1]);
 				}
+				if (real_fd >= 0) close(real_fd);
 				if (np_fd >= 0) close(np_fd);
 			}
 			__atomic_store_n(&g_iap2_fd, fd, __ATOMIC_RELEASE);
