@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-12 (Hotfix: disable `libhudshim.so` by default)
+
+- **Boot hotfix (`templates/iap2_bridge.sh.in`):**
+  - Made `hudshim_up()` opt-in (`hudshim_on` / `iap2_hudshim_on`) instead of running by default.
+  - On real units (reported on Hyundai Inster), restarting `dbus-com.lge.car.micom.service` during `bootrun` cascades systemd `Requires=` stops to `ApplicationLauncher.service`, `AudioManager.service`, `carplay_mdnsd.service`, and `usb-automount.service`, causing white UI flashes on boot and stopping `mdnsd` (breaking CarPlay).
+  - Kept the long-route `hud.rs` maneuver-cache fix active by default; `libhudshim.so` will be re-enabled only after moving it to a zero-restart early-boot bind before `micommanager` starts.
+
 ## 2026-12-11 (Cluster TBT stability: `libhudshim.so` + long-route fix)
 
 - **Built-in `AppNavi` compass filter (`libhudshim.so`, VM-verified — pending real-car test):**

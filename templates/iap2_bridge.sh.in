@@ -713,12 +713,20 @@ audio_summary(){
 # AppNavi's nav frames while /run/om_hud_own is fresh (< 3 s). Loaded via a brief bind mount over
 # $DLT during `systemctl restart dbus-com.lge.car.micom.service`, then immediately unmounted so no
 # other process loads it and zero permanent mounts remain.
-# Off: $OM/iap2/nohudshim or stick iap2_nohudshim. Runtime kill switch: touch $R/hudshim.off.
+# Off by default: restarting dbus-com.lge.car.micom.service at runtime cascades Requires= stops to
+# ApplicationLauncher, AudioManager, and carplay_mdnsd. Opt-in only via $OM/iap2/hudshim_on or
+# stick iap2_hudshim_on (override off: $OM/iap2/nohudshim / iap2_nohudshim; kill switch: $R/hudshim.off).
 mm_pid(){ pidof micommanager_userspace 2>/dev/null | awk '{print $1}'; }
 hudshim_loaded(){ p=$(mm_pid); [ -n "$p" ] && [ -n "${HUDSHIM_REAL:-}" ] && grep -q "$HUDSHIM_REAL" "/proc/$p/maps" 2>/dev/null; }
 hudshim_off_reason(){
   [ -f "$OM/iap2/nohudshim" ] && { echo "$OM/iap2/nohudshim"; return; }
   for m in $(usb_mounts); do [ -f "$m/iap2_nohudshim" ] && { echo "$m/iap2_nohudshim"; return; }; done
+}
+hudshim_wanted(){
+  [ -n "$(hudshim_off_reason)" ] && return 1
+  [ -f "$OM/iap2/hudshim_on" ] && return 0
+  for m in $(usb_mounts); do [ -f "$m/iap2_hudshim_on" ] && return 0; done
+  return 1
 }
 unbind_dlt(){ n=0; while umount -l "$DLT" 2>/dev/null; do n=$((n+1)); [ "$n" -ge 12 ] && break; done; return 0; }
 hudshim_down(){
@@ -730,8 +738,7 @@ hudshim_down(){
 }
 hudshim_up(){
   [ -n "${HUDSHIM_SHA:-}" ] || return 0
-  why=$(hudshim_off_reason)
-  if [ -n "$why" ]; then L "hudshim: off ($why)"; hudshim_down; return 0; fi
+  if ! hudshim_wanted; then L "hudshim: off (default; opt-in via hudshim_on)"; return 0; fi
   if hudshim_loaded; then L "hudshim: already active in micommanager_userspace pid $(mm_pid)"; return 0; fi
   src=""; [ -f "$(dirname "$0")/libhudshim.so" ] && src="$(dirname "$0")/libhudshim.so"
   [ -n "$src" ] || for m in $(usb_mounts); do [ -f "$m/libhudshim.so" ] && src="$m/libhudshim.so" && break; done
